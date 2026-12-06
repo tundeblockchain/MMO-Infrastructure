@@ -1,3 +1,4 @@
+import { timingSafeEqual } from 'crypto';
 import { APIGatewayProxyResultV2 } from 'aws-lambda';
 
 export function json(statusCode: number, body: unknown): APIGatewayProxyResultV2 {
@@ -32,6 +33,41 @@ export function serverError(message = 'Internal server error'): APIGatewayProxyR
 
 export function conflict(message: string): APIGatewayProxyResultV2 {
   return json(409, { error: message });
+}
+
+export function readHeader(
+  headers: Record<string, string | undefined> | undefined,
+  name: string
+): string | undefined {
+  if (!headers) {
+    return undefined;
+  }
+
+  const target = name.toLowerCase();
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === target) {
+      return value;
+    }
+  }
+
+  return undefined;
+}
+
+/**
+ * Constant-time string compare for API keys. Length mismatches return false
+ * without throwing. Never log either argument.
+ */
+export function timingSafeEqualString(left: string, right: string): boolean {
+  const a = Buffer.from(left);
+  const b = Buffer.from(right);
+  if (a.length === 0 || b.length === 0) {
+    return false;
+  }
+  if (a.length !== b.length) {
+    timingSafeEqual(a, a);
+    return false;
+  }
+  return timingSafeEqual(a, b);
 }
 
 export function getBearerToken(authorizationHeader?: string): string | null {

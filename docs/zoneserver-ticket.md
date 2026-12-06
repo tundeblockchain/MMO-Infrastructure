@@ -9,7 +9,9 @@ returns a **short-lived signed ticket** for the C# ZoneServer handshake.
 `gameSessionToken` is the older 24h character / enter-world JWT used by
 `/characters` and `/characters/{id}/enter`. `/auth/session` does **not**
 return `gameSessionToken`. Do not send that older JWT as the ZoneServer
-handshake ticket.
+handshake ticket. ZoneServer load/save of persisted characters uses
+`GET /characters/{id}?accountId={ticket uid}` and `PUT /characters/{id}`
+with header `X-Internal-Api-Key` — see [character ownership](character-ownership.md).
 
 The Unity client must call `GET` or `POST /users/me` first; a missing
 users-table row is **403** `NO_PROFILE`. A row with `banned: true` is

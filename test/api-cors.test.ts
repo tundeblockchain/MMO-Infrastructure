@@ -17,7 +17,11 @@ describe('HTTP API CORS (MMO-26 / MMO-27)', () => {
 
     template.hasResourceProperties('AWS::ApiGatewayV2::Api', {
       CorsConfiguration: {
-        AllowHeaders: Match.arrayWith(['Authorization', 'Content-Type']),
+        AllowHeaders: Match.arrayWith([
+          'Authorization',
+          'Content-Type',
+          'X-Internal-Api-Key',
+        ]),
         AllowMethods: Match.arrayWith(['GET', 'POST', 'OPTIONS']),
         AllowOrigins: ['*'],
       },

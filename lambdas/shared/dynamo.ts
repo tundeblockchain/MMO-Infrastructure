@@ -8,8 +8,25 @@ import {
 import { CharacterRecord, CharacterSummary, DEFAULT_CHARACTER_STATS } from './models';
 import { randomUUID } from 'crypto';
 
+/** Thrown when a conditional character write fails the accountId == uid check. */
+export class CharacterOwnershipError extends Error {
+  readonly statusCode = 403 as const;
+
+  constructor(message = 'Character is not owned by this account') {
+    super(message);
+    this.name = 'CharacterOwnershipError';
+  }
+}
+
 const client = DynamoDBDocumentClient.from(new DynamoDBClient({}));
-const tableName = process.env.TABLE_NAME!;
+
+function getTableName(): string {
+  const name = process.env.TABLE_NAME;
+  if (!name) {
+    throw new Error('TABLE_NAME is not configured');
+  }
+  return name;
+}
 
 export function accountPk(accountId: string): string {
   return `ACCOUNT#${accountId}`;
@@ -24,7 +41,7 @@ export async function ensureAccountProfile(accountId: string): Promise<void> {
 
   await client.send(
     new PutCommand({
-      TableName: tableName,
+      TableName: getTableName(),
       Item: {
         PK: accountPk(accountId),
         SK: 'PROFILE',
@@ -44,7 +61,7 @@ export async function ensureAccountProfile(accountId: string): Promise<void> {
 export async function listCharacters(accountId: string): Promise<CharacterSummary[]> {
   const result = await client.send(
     new QueryCommand({
-      TableName: tableName,
+      TableName: getTableName(),
       KeyConditionExpression: 'PK = :pk AND begins_with(SK, :skPrefix)',
       ExpressionAttributeValues: {
         ':pk': accountPk(accountId),
@@ -76,7 +93,7 @@ export async function createCharacter(accountId: string, name: string): Promise<
 
   await client.send(
     new PutCommand({
-      TableName: tableName,
+      TableName: getTableName(),
       Item: {
         PK: accountPk(accountId),
         SK: characterSk(characterId),
@@ -97,7 +114,7 @@ export async function getCharacter(
 ): Promise<CharacterRecord | null> {
   const result = await client.send(
     new GetCommand({
-      TableName: tableName,
+      TableName: getTableName(),
       Key: {
         PK: accountPk(accountId),
         SK: characterSk(characterId),
@@ -109,27 +126,67 @@ export async function getCharacter(
     return null;
   }
 
-  return result.Item as CharacterRecord;
+  const record = result.Item as CharacterRecord;
+  // Defense in depth: stored accountId must match the uid used as PK.
+  if (record.accountId !== accountId) {
+    return null;
+  }
+
+  return record;
 }
 
-export async function saveCharacter(record: CharacterRecord): Promise<CharacterRecord> {
+/**
+ * Replace a character snapshot. `expectedAccountId` is the caller uid
+ * (JWT subject, or ZoneServer ticket uid from GET query / PUT body).
+ * The Put is atomic: the item must already exist and its stored accountId
+ * must equal that uid. PK/SK are always written from the uid + path
+ * characterId so the body cannot move the item to another account.
+ */
+export async function saveCharacter(
+  record: CharacterRecord,
+  expectedAccountId: string
+): Promise<CharacterRecord> {
+  if (!expectedAccountId || record.accountId !== expectedAccountId) {
+    throw new CharacterOwnershipError();
+  }
+
   const updated: CharacterRecord = {
     ...record,
+    accountId: expectedAccountId,
     updatedAt: new Date().toISOString(),
   };
 
-  await client.send(
-    new PutCommand({
-      TableName: tableName,
-      Item: {
-        PK: accountPk(updated.accountId),
-        SK: characterSk(updated.characterId),
-        GSI1PK: `NAME#${updated.name.toLowerCase()}`,
-        GSI1SK: accountPk(updated.accountId),
-        ...updated,
-      },
-    })
-  );
+  try {
+    await client.send(
+      new PutCommand({
+        TableName: getTableName(),
+        Item: {
+          ...updated,
+          PK: accountPk(expectedAccountId),
+          SK: characterSk(updated.characterId),
+          GSI1PK: `NAME#${updated.name.toLowerCase()}`,
+          GSI1SK: accountPk(expectedAccountId),
+          accountId: expectedAccountId,
+          characterId: updated.characterId,
+        },
+        ConditionExpression:
+          'attribute_exists(PK) AND attribute_exists(SK) AND accountId = :uid',
+        ExpressionAttributeValues: {
+          ':uid': expectedAccountId,
+        },
+      })
+    );
+  } catch (err: unknown) {
+    if (
+      err &&
+      typeof err === 'object' &&
+      'name' in err &&
+      (err as { name?: string }).name === 'ConditionalCheckFailedException'
+    ) {
+      throw new CharacterOwnershipError();
+    }
+    throw err;
+  }
 
   return updated;
 }
