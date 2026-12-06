@@ -13,6 +13,7 @@ export class DataStack extends cdk.Stack {
   public readonly firebaseSecret: secretsmanager.ISecret;
   public readonly gameJwtSecret: secretsmanager.ISecret;
   public readonly zoneTicketSecret: secretsmanager.ISecret;
+  public readonly zoneConnectKeySecret: secretsmanager.ISecret;
   public readonly internalSaveApiSecret: secretsmanager.ISecret;
 
   constructor(scope: Construct, id: string, props: DataStackProps) {
@@ -96,6 +97,24 @@ export class DataStack extends cdk.Stack {
       },
     });
 
+    // LiteNetLib connect key for ZoneServer (MMO-58). Generated at deploy
+    // time; CDK never writes the plaintext into the template. There is no
+    // ZoneServer ECS/task in this repo yet — grant that future task role
+    // read-only access and inject ZONE_CONNECT_KEY_JSON. Do not grant this
+    // secret to API Lambdas. The client gets the same string from build
+    // config, not from this API.
+    this.zoneConnectKeySecret = new secretsmanager.Secret(this, 'ZoneServerConnectKeySecret', {
+      secretName: `${prefix}/zoneserver-connect-key`,
+      description:
+        'LiteNetLib connect key for ZoneServer (JSON field "secret"). Inject as ZONE_CONNECT_KEY_JSON.',
+      generateSecretString: {
+        secretStringTemplate: JSON.stringify({}),
+        generateStringKey: 'secret',
+        excludePunctuation: true,
+        passwordLength: 64,
+      },
+    });
+
     this.internalSaveApiSecret = new secretsmanager.Secret(this, 'InternalSaveApiKey', {
       secretName: `${prefix}/internal-save-api-key`,
       description: 'API key for ZoneServer -> PUT /characters/{id} saves',
@@ -135,6 +154,11 @@ export class DataStack extends cdk.Stack {
     new cdk.CfnOutput(this, 'ZoneServerTicketSecretName', {
       value: `${prefix}/zoneserver-ticket`,
       exportName: `${prefix}-zoneserver-ticket-secret-name`,
+    });
+
+    new cdk.CfnOutput(this, 'ZoneServerConnectKeySecretName', {
+      value: `${prefix}/zoneserver-connect-key`,
+      exportName: `${prefix}-zoneserver-connect-key-secret-name`,
     });
   }
 }

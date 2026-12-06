@@ -10,8 +10,9 @@ GitHub (private) ──► CodeStar Connection ──► CodePipeline (self-muta
                                               └──► Prod stage (manual approval)
 
 Dev/Prod stages:
-  Data stack  → DynamoDB (game + users) + Secrets Manager (Firebase, JWT, internal save key)
+  Data stack  → DynamoDB (game + users) + Secrets Manager (Firebase, JWT, ticket HMAC, connect key, internal save key)
   Api stack   → HTTP API + Lambda handlers
+  ZoneServer  → not deployed in this repo (run locally; see connect-key docs)
 ```
 
 ## Prerequisites
@@ -171,6 +172,7 @@ After the Dev stage deploys, note CloudFormation outputs:
 |--------|-----|
 | `ApiUrl` | Unity REST base URL |
 | `ZoneServerTicketSecretName` | ZoneServer ticket HMAC key: Secrets Manager name `mmo-{stage}/zoneserver-ticket` (read JSON `secret`; see [ZoneServer ticket](docs/zoneserver-ticket.md)) |
+| `ZoneServerConnectKeySecretName` | LiteNetLib connect key: Secrets Manager name `mmo-{stage}/zoneserver-connect-key` (read JSON `secret`; inject as `ZONE_CONNECT_KEY_JSON`; see [ZoneServer connect key](docs/zoneserver-connect-key.md)) |
 | `GameJwtSecretArn` | Longer-lived character / enter-world JWT (read `secret` key) |
 | `mmo-dev/internal-save-api-key` | ZoneServer `PUT /characters/{id}` header `X-Internal-Api-Key` |
 
@@ -194,12 +196,14 @@ After the Dev stage deploys, note CloudFormation outputs:
 
 - **[Catalog API Guide](docs/catalog-api.md)** — DynamoDB key design, versioning rules, and endpoint reference
 - **[ZoneServer ticket](docs/zoneserver-ticket.md)** — HMAC-SHA256 claims, canonical encoding, Secrets Manager read path, MMO-51 test vector
+- **[ZoneServer connect key](docs/zoneserver-connect-key.md)** — LiteNetLib connect-key secret, `ZONE_CONNECT_KEY_JSON` injection, runbook (MMO-58)
+- **[Operator runbook](docs/runbook.md)** — Post-deploy secrets, local ZoneServer env, future task-role grant
 - **[OpenAPI Specification](contracts/openapi.yaml)** — Complete request/response schemas
 
 ## Local development
 
 - **API / Lambda / DynamoDB**: deployed to AWS dev (no local API)
-- **ZoneServer**: run locally; point at dev API URL and secrets
+- **ZoneServer**: run locally; point at dev API URL and secrets. Set `ZONE_CONNECT_KEY` to the documented test-only placeholder, or `ZONE_CONNECT_KEY_JSON` from `mmo-{stage}/zoneserver-connect-key`. ZoneServer is not deployed from this repo.
 - **Synth only** (no deploy):
 
 ```powershell

@@ -96,6 +96,10 @@ secret value in source or docs.
 The existing `mmo-{stage}/game-session-jwt` secret remains for 24h character /
 enter-world JWTs. Do not mix those tokens with this ticket format.
 
+The LiteNetLib UDP connect key is a **different** secret,
+`mmo-{stage}/zoneserver-connect-key`, injected as `ZONE_CONNECT_KEY_JSON`.
+See [ZoneServer connect key](zoneserver-connect-key.md).
+
 ## API
 
 `POST /auth/session`

@@ -126,6 +126,9 @@ export class ApiStack extends cdk.Stack {
 
     // auth-session is granted UsersTable + ZoneServer ticket secret above.
     // It does not write the game table or mint 24h game JWTs.
+    // The LiteNetLib connect-key secret (mmo-{stage}/zoneserver-connect-key)
+    // is not granted to any Lambda. Inject ZONE_CONNECT_KEY_JSON only on a
+    // future ZoneServer task role.
     const lambdaFunctions = [charactersFn, charactersSaveFn, catalogWriteFn];
 
     for (const fn of lambdaFunctions) {
