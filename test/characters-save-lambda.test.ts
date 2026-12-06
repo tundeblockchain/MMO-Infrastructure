@@ -2,9 +2,9 @@
  * MMO-57: GET/PUT /characters/{id} ownership.
  *
  * ZoneServer S2S (MMO PR 10): X-Internal-Api-Key + GET ?accountId= / PUT body
- * accountId (ticket uid). Player JWT: uid from the token only. PUT uses a
- * DynamoDB conditional write; another user's character is 403 and the item
- * is unchanged. The owner's PUT succeeds. Missing key → 401.
+ * accountId (ticket uid). PUT is S2S-only; a player JWT cannot PUT (401).
+ * GET still accepts a player JWT. Name is immutable on PUT. Cross-user
+ * GET/PUT is 403 and the item is unchanged. Missing key → 401.
  */
 
 import {
@@ -191,8 +191,11 @@ describe('MMO-57 characters-save ownership', () => {
   beforeEach(() => {
     ddbMock.reset();
     jest.clearAllMocks();
+    mockVerifyFirebaseIdToken.mockReset();
+    mockVerifyGameSessionToken.mockReset();
     process.env.INTERNAL_SAVE_API_KEY = INTERNAL_KEY;
     mockVerifyGameSessionToken.mockRejectedValue(new Error('not a game jwt'));
+    mockVerifyFirebaseIdToken.mockRejectedValue(new Error('not a firebase token'));
   });
 
   describe('internal GET/PUT cross-user rejects', () => {
@@ -316,39 +319,19 @@ describe('MMO-57 characters-save ownership', () => {
         false
       );
     });
-  });
 
-  describe('player JWT paths keep uid from the token', () => {
-    it('rejects a JWT PUT for another user with 403 even if body.accountId is the owner', async () => {
-      const original = characterItem(OWNER_UID, { hp: 80 });
+    it('ignores body name so GSI1PK is not rewritten', async () => {
+      const original = characterItem(OWNER_UID, { name: 'Hero', GSI1PK: 'NAME#hero' });
       const store = installInMemoryStore([original]);
-      mockVerifyFirebaseIdToken.mockResolvedValueOnce(decodedFirebase(ATTACKER_UID));
 
       const result = await handler(
         createMockEvent('PUT', {
-          authorization: 'Bearer attacker-token',
-          body: { accountId: OWNER_UID, hp: 1 },
-        }),
-        {} as never,
-        {} as never
-      );
-
-      const response = parseResponse(result);
-      expect(response.statusCode).toBe(403);
-      expect(ddbMock.commandCalls(PutCommand)).toHaveLength(0);
-      expect(store.get(storeKey(`ACCOUNT#${OWNER_UID}`, `CHAR#${CHARACTER_ID}`))).toEqual(
-        original
-      );
-    });
-
-    it("saves the owner's JWT PUT and ignores body accountId", async () => {
-      installInMemoryStore([characterItem(OWNER_UID, { hp: 80 })]);
-      mockVerifyFirebaseIdToken.mockResolvedValueOnce(decodedFirebase(OWNER_UID));
-
-      const result = await handler(
-        createMockEvent('PUT', {
-          authorization: 'Bearer owner-token',
-          body: { accountId: ATTACKER_UID, hp: 70 },
+          headers: { 'x-internal-api-key': INTERNAL_KEY },
+          body: {
+            accountId: OWNER_UID,
+            name: 'HackedName',
+            hp: 60,
+          },
         }),
         {} as never,
         {} as never
@@ -356,7 +339,74 @@ describe('MMO-57 characters-save ownership', () => {
 
       const response = parseResponse(result);
       expect(response.statusCode).toBe(200);
+      expect((response.body.character as { name: string; hp: number }).name).toBe('Hero');
+      expect((response.body.character as { hp: number }).hp).toBe(60);
+
+      const put = ddbMock.commandCalls(PutCommand)[0]?.args[0].input;
+      expect(put.Item?.name).toBe('Hero');
+      expect(put.Item?.GSI1PK).toBe('NAME#hero');
+      expect(store.get(storeKey(`ACCOUNT#${OWNER_UID}`, `CHAR#${CHARACTER_ID}`))?.name).toBe(
+        'Hero'
+      );
+    });
+  });
+
+  describe('player JWT cannot PUT; GET still uses the token uid', () => {
+    it('returns 401 when a player JWT tries to PUT, and does not write', async () => {
+      const original = characterItem(OWNER_UID, { hp: 80, level: 3 });
+      const store = installInMemoryStore([original]);
+
+      const result = await handler(
+        createMockEvent('PUT', {
+          authorization: 'Bearer owner-token',
+          body: { accountId: OWNER_UID, hp: 1, level: 99, name: 'Hacked' },
+        }),
+        {} as never,
+        {} as never
+      );
+
+      const response = parseResponse(result);
+      expect(response.statusCode).toBe(401);
+      expect(response.body.error).toBe('X-Internal-Api-Key is required');
+      expect(ddbMock.commandCalls(PutCommand)).toHaveLength(0);
+      expect(mockVerifyFirebaseIdToken).not.toHaveBeenCalled();
+      expect(store.get(storeKey(`ACCOUNT#${OWNER_UID}`, `CHAR#${CHARACTER_ID}`))).toEqual(
+        original
+      );
+    });
+
+    it('returns 401 when a game session JWT tries to PUT', async () => {
+      const original = characterItem(OWNER_UID);
+      installInMemoryStore([original]);
+
+      const result = await handler(
+        createMockEvent('PUT', {
+          authorization: 'Bearer game-jwt',
+          body: { accountId: OWNER_UID, hp: 90 },
+        }),
+        {} as never,
+        {} as never
+      );
+
+      expect(parseResponse(result).statusCode).toBe(401);
+      expect(ddbMock.commandCalls(PutCommand)).toHaveLength(0);
+      expect(mockVerifyGameSessionToken).not.toHaveBeenCalled();
+    });
+
+    it('loads GET with a verified Firebase ID token', async () => {
+      installInMemoryStore([characterItem(OWNER_UID, { hp: 80 })]);
+      mockVerifyFirebaseIdToken.mockResolvedValueOnce(decodedFirebase(OWNER_UID));
+
+      const result = await handler(
+        createMockEvent('GET', { authorization: 'Bearer owner-token' }),
+        {} as never,
+        {} as never
+      );
+
+      const response = parseResponse(result);
+      expect(response.statusCode).toBe(200);
       expect((response.body.character as { accountId: string }).accountId).toBe(OWNER_UID);
+      expect(mockVerifyFirebaseIdToken).toHaveBeenCalled();
     });
 
     it('ignores query accountId on the JWT GET path', async () => {
@@ -375,8 +425,8 @@ describe('MMO-57 characters-save ownership', () => {
       expect(parseResponse(result).statusCode).toBe(403);
     });
 
-    it('accepts a verified game session JWT', async () => {
-      installInMemoryStore([characterItem(OWNER_UID)]);
+    it('loads GET with a verified game session JWT', async () => {
+      installInMemoryStore([characterItem(OWNER_UID, { hp: 80 })]);
       mockVerifyGameSessionToken.mockResolvedValueOnce({
         sub: OWNER_UID,
         accountId: OWNER_UID,
@@ -385,10 +435,7 @@ describe('MMO-57 characters-save ownership', () => {
       });
 
       const result = await handler(
-        createMockEvent('PUT', {
-          authorization: 'Bearer game-jwt',
-          body: { hp: 90 },
-        }),
+        createMockEvent('GET', { authorization: 'Bearer game-jwt' }),
         {} as never,
         {} as never
       );
@@ -468,7 +515,6 @@ describe('MMO-57 characters-save ownership', () => {
     it('returns 403 when DynamoDB conditional check fails; item unchanged', async () => {
       const original = characterItem(OWNER_UID);
       const store = installInMemoryStore([original]);
-      mockVerifyFirebaseIdToken.mockResolvedValueOnce(decodedFirebase(OWNER_UID));
       ddbMock.on(PutCommand).callsFake(() => {
         throw new ConditionalCheckFailedException({
           message: 'The conditional request failed',
@@ -478,8 +524,8 @@ describe('MMO-57 characters-save ownership', () => {
 
       const result = await handler(
         createMockEvent('PUT', {
-          authorization: 'Bearer owner-token',
-          body: { hp: 10 },
+          headers: { 'x-internal-api-key': INTERNAL_KEY },
+          body: { accountId: OWNER_UID, hp: 10 },
         }),
         {} as never,
         {} as never

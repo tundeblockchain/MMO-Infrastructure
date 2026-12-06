@@ -93,7 +93,7 @@ export class ApiStack extends cdk.Stack {
       functionName: `${prefix}-characters-save`,
       entry: path.join(lambdasDir, 'characters-save', 'handler.ts'),
       description:
-        'GET/PUT /characters/{id} snapshot (JWT uid or ZoneServer X-Internal-Api-Key)',
+        'GET /characters/{id} (JWT or internal key); PUT is ZoneServer X-Internal-Api-Key only',
     });
 
     const catalogFn = createLambda('CatalogFn', {

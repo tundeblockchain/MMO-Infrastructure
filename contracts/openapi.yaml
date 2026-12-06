@@ -8,7 +8,7 @@ info:
     **Authentication:**
     - `POST /auth/session` verifies a Firebase ID token (signature, issuer, audience, expiry, revocation) and issues a short-lived HMAC-SHA256 ZoneServer `ticket` (MMO-50) — that field is what the client sends to ZoneServer, not `gameSessionToken`. A UsersTable row must already exist and not be `banned: true`; otherwise 403 `NO_PROFILE` or `BANNED`. Errors use `{ code, message }`.
     - Character list/create/enter use Firebase ID tokens or game session JWTs. uid is taken only from the verified token.
-    - `GET`/`PUT /characters/{characterId}` also accept ZoneServer S2S auth with header `X-Internal-Api-Key` (MMO-57 / MMO PR 10). GET uid is query `accountId`; PUT uid is body `accountId` (ticket uid). Player JWT paths still take uid only from the token. Body cannot change stored `accountId`.
+    - `GET /characters/{characterId}` accepts a player JWT (uid from the token) or ZoneServer S2S (`X-Internal-Api-Key` + query `accountId`). `PUT /characters/{characterId}` is S2S-only (`X-Internal-Api-Key`); player JWT PUT is 401. Body cannot change stored `accountId` or `name`.
     - Catalog write endpoints require Firebase ID tokens whose uid has `accountType: admin` in the users table (missing row = player)
     - Catalog read endpoints are unauthenticated (for ZoneServer caching)
     - mmo-admin must call `GET` or `POST /users/me` with the Bearer ID token right after sign-in, before any publish or session ticket
@@ -492,25 +492,24 @@ paths:
                 error: "Character is not owned by this account"
     put:
       tags: [characters]
-      summary: Save character snapshot owned by the caller uid
+      summary: Save character snapshot (ZoneServer S2S only)
       description: |
-        **Ownership (MMO-57):** stored `accountId` must equal the caller uid.
-        The DynamoDB Put is conditional and atomic:
+        **S2S only (MMO-57).** Player JWT is not accepted (**401**). ZoneServer
+        sends `X-Internal-Api-Key` and body `accountId` = ticket uid.
+
+        Stored `accountId` must equal that uid. The DynamoDB Put is
+        conditional and atomic:
 
         `attribute_exists(PK) AND attribute_exists(SK) AND accountId = :uid`
 
-        - **Player:** uid from the verified JWT. Body `accountId` is ignored
-          and cannot change ownership, PK, or SK.
-        - **ZoneServer S2S (MMO PR 10):** header `X-Internal-Api-Key`. Body
-          `accountId` is the ticket uid used for the lookup and condition.
-          The write still stores the existing owner; the body cannot reassign
-          `accountId`.
+        Body `accountId` cannot reassign ownership. Body `name` is ignored so
+        `GSI1PK` (`NAME#…`) is not rewritten without the create uniqueness
+        check. Path `{characterId}` always wins.
 
         **403** `{ "error": "Character is not owned by this account" }` when
         the condition fails. Item unchanged. PUT does not create characters.
-        Missing/invalid key or JWT → **401**.
+        Missing/invalid key → **401**.
       security:
-        - bearerAuth: []
         - internalApiKey: []
       parameters:
         - name: characterId
@@ -521,12 +520,11 @@ paths:
             format: uuid
         - name: X-Internal-Api-Key
           in: header
-          required: false
+          required: true
           description: |
-            ZoneServer S2S. Required when not sending a Bearer token. Compared
-            in constant time to JSON `apiKey` from secret
-            `mmo-{stage}/internal-save-api-key`. Missing or wrong key → 401.
-            Never log or commit the value.
+            ZoneServer S2S. Compared in constant time to JSON `apiKey` from
+            secret `mmo-{stage}/internal-save-api-key`. Missing, wrong, or
+            player JWT without this header → 401. Never log or commit the value.
           schema:
             type: string
       requestBody:
@@ -553,7 +551,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '401':
-          description: Missing/invalid Bearer token or internal API key
+          description: Missing/invalid X-Internal-Api-Key. Player JWT is not accepted on PUT.
           content:
             application/json:
               schema:
@@ -1312,8 +1310,8 @@ components:
       description: |
         ZoneServer S2S for GET/PUT /characters/{characterId}. Secret name
         `mmo-{stage}/internal-save-api-key`, JSON field `apiKey`. GET also
-        requires query `accountId` (ticket uid). PUT body `accountId` is the
-        ticket uid. Never commit or log the value.
+        requires query `accountId` (ticket uid). PUT is S2S-only; body
+        `accountId` is the ticket uid. Never commit or log the value.
     firebaseAuth:
       type: http
       scheme: bearer
@@ -1533,22 +1531,20 @@ components:
     CharacterSaveRequest:
       type: object
       description: |
-        Character snapshot for PUT /characters/{characterId}. Path
-        `{characterId}` always wins. On the player JWT path, body `accountId`
-        is ignored. On the ZoneServer S2S path, body `accountId` is the ticket
-        uid used for the ownership check; the stored owner is never rewritten
-        to a different value.
+        Character snapshot for PUT /characters/{characterId} (ZoneServer S2S
+        only). Path `{characterId}` always wins. Body `accountId` is the ticket
+        uid used for the ownership check; the stored owner is never rewritten.
+        Body `name` is ignored so the name GSI is not rewritten on save.
       properties:
         accountId:
           type: string
-          description: |
-            Player JWT: ignored. ZoneServer S2S: ticket uid (required). Cannot
-            change the stored owner.
+          description: Ticket uid (required). Cannot change the stored owner.
         characterId:
           type: string
           description: Ignored. Path `{characterId}` is used instead.
         name:
           type: string
+          description: Ignored. Character name is immutable on PUT.
         level:
           type: integer
         xp:

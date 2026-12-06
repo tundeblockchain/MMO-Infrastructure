@@ -3,14 +3,15 @@
  *
  * GET  /characters/{characterId}              player JWT, or ZoneServer S2S
  * GET  /characters/{characterId}?accountId=   ZoneServer S2S (ticket uid)
- * PUT  /characters/{characterId}              player JWT, or ZoneServer S2S
+ * PUT  /characters/{characterId}              ZoneServer S2S only
  *
  * Ownership: stored accountId must equal the caller uid.
  *
- * - Player: uid from verified Firebase / game-session JWT (never body/query).
- * - ZoneServer: header X-Internal-Api-Key compared in constant time to the
- *   Secrets Manager value. GET uid = query accountId. PUT uid = body
- *   accountId (ticket uid). Body cannot change the stored owner.
+ * - GET player: uid from verified Firebase / game-session JWT (never query).
+ * - GET/PUT ZoneServer: X-Internal-Api-Key compared in constant time.
+ *   GET uid = query accountId. PUT uid = body accountId (ticket uid).
+ * - PUT is not a player write path. JWT-only PUT → 401.
+ * - Body cannot change stored accountId or name (GSI1PK stays NAME#{existing}).
  *
  * PUT uses DynamoDB ConditionExpression
  * `attribute_exists(PK) AND attribute_exists(SK) AND accountId = :uid`.
@@ -77,13 +78,23 @@ function internalKeyAccepted(providedKey: string): boolean {
 }
 
 /**
- * S2S if X-Internal-Api-Key is present (must match, constant-time).
- * Otherwise Bearer JWT uid. Missing key and missing JWT → 401.
+ * PUT is S2S-only (internal key). GET accepts the internal key or a Bearer JWT.
  */
 async function authenticate(
-  event: Parameters<APIGatewayProxyHandlerV2>[0]
+  event: Parameters<APIGatewayProxyHandlerV2>[0],
+  method: string
 ): Promise<AuthResult> {
   const providedKey = readHeader(event.headers, 'x-internal-api-key');
+  if (method === 'PUT') {
+    if (providedKey === undefined) {
+      return { ok: false, status: 401, message: 'X-Internal-Api-Key is required' };
+    }
+    if (!internalKeyAccepted(providedKey)) {
+      return { ok: false, status: 401, message: 'Invalid internal API key' };
+    }
+    return { ok: true, via: 'internal' };
+  }
+
   if (providedKey !== undefined) {
     if (!internalKeyAccepted(providedKey)) {
       return { ok: false, status: 401, message: 'Invalid internal API key' };
@@ -127,6 +138,7 @@ function stripIdentityFields(
   const {
     accountId: _accountId,
     characterId: _characterId,
+    name: _name,
     PK: _pk,
     SK: _sk,
     GSI1PK: _gsi1pk,
@@ -151,7 +163,7 @@ export const handler: APIGatewayProxyHandlerV2 = async (event) => {
       return badRequest('Missing characterId');
     }
 
-    const auth = await authenticate(event);
+    const auth = await authenticate(event, method);
     if (!auth.ok) {
       return unauthorized(auth.message);
     }
@@ -193,17 +205,16 @@ export const handler: APIGatewayProxyHandlerV2 = async (event) => {
         return badRequest('Body must be valid JSON');
       }
 
-      let accountId: string;
-      if (auth.via === 'internal') {
-        const fromBody =
-          typeof payload.accountId === 'string' ? payload.accountId.trim() : '';
-        if (!fromBody) {
-          return badRequest('accountId is required');
-        }
-        accountId = fromBody;
-      } else {
-        accountId = auth.accountId;
+      if (auth.via !== 'internal') {
+        return unauthorized('X-Internal-Api-Key is required');
       }
+
+      const fromBody =
+        typeof payload.accountId === 'string' ? payload.accountId.trim() : '';
+      if (!fromBody) {
+        return badRequest('accountId is required');
+      }
+      const accountId = fromBody;
 
       const existing = await getCharacter(accountId, characterId);
       if (!existing || existing.accountId !== accountId) {
@@ -217,7 +228,7 @@ export const handler: APIGatewayProxyHandlerV2 = async (event) => {
           ...patch,
           characterId,
           accountId: existing.accountId,
-          name: patch.name ?? existing.name,
+          name: existing.name,
           createdAt: existing.createdAt,
         },
         existing.accountId

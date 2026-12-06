@@ -185,7 +185,7 @@ After the Dev stage deploys, note CloudFormation outputs:
 | POST | `/characters` | Firebase or game JWT | Create character `{ "name": "..." }` |
 | GET | `/characters/{id}` | Firebase/game JWT **or** `X-Internal-Api-Key` | Load one owned character. S2S: `?accountId={ticket uid}`. **403** if not owned |
 | POST | `/characters/{id}/enter` | Game or Firebase JWT | Enter world + scoped JWT + zone host. **404** if missing or not owned |
-| PUT | `/characters/{id}` | Firebase/game JWT **or** `X-Internal-Api-Key` | Save snapshot. S2S body `accountId` = ticket uid; cannot change owner. **403** if not owned |
+| PUT | `/characters/{id}` | `X-Internal-Api-Key` only | ZoneServer save. Body `accountId` = ticket uid. Name is immutable. **401** if a player JWT is used. **403** if not owned |
 | GET | `/catalog/versions/latest` | None | Get latest published version per catalog type |
 | GET | `/catalog/versions` | None | List all published catalog versions |
 | GET | `/catalog/{type}/v/{ver}` | None | Get catalog data by type and version |
@@ -199,7 +199,7 @@ After the Dev stage deploys, note CloudFormation outputs:
 - **[ZoneServer ticket](docs/zoneserver-ticket.md)** — HMAC-SHA256 claims, canonical encoding, Secrets Manager read path, MMO-51 test vector
 - **[ZoneServer connect key](docs/zoneserver-connect-key.md)** — LiteNetLib connect-key secret, `ZONE_CONNECT_KEY_JSON` injection, runbook (MMO-58)
 - **[Operator runbook](docs/runbook.md)** — Post-deploy secrets, local ZoneServer env, future task-role grant
-- **[Character ownership](docs/character-ownership.md)** — MMO-57 GET/PUT `/characters/{id}` uid rule, 403 vs 404, ZoneServer S2S contract
+- **[Character ownership](docs/character-ownership.md)** — MMO-57 GET/PUT `/characters/{id}` uid rule. PUT is ZoneServer-only (player JWT → **401**). Name is immutable on PUT.
 - **[OpenAPI Specification](contracts/openapi.yaml)** — Complete request/response schemas
 
 ## Local development

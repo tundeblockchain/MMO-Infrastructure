@@ -8,12 +8,13 @@ account ids, or emails.
 
 | Caller | Auth | uid |
 |--------|------|-----|
-| Player | `Authorization: Bearer` Firebase ID token or game session JWT | Verified token `uid` / `accountId`. Query and body `accountId` are ignored. |
+| Player GET | `Authorization: Bearer` Firebase ID token or game session JWT | Verified token `uid` / `accountId`. Query `accountId` is ignored. |
+| Player PUT | not accepted | **401** `X-Internal-Api-Key is required`. PUT is not a player write path. |
 | ZoneServer S2S | Header `X-Internal-Api-Key` | GET: query `accountId` (ticket uid). PUT: body `accountId` (ticket uid). |
 
 The internal key is compared in **constant time** to the value from Secrets
-Manager. Missing header (and no JWT) or wrong key → **401**. Missing
-configured key fail-closes as **401**.
+Manager. Missing or wrong key → **401**. Missing configured key fail-closes
+as **401**.
 
 ## DynamoDB
 
@@ -29,7 +30,9 @@ attribute_exists(PK) AND attribute_exists(SK) AND accountId = :uid
 ```
 
 `:uid` is the caller uid. The item is always written with the **existing**
-`accountId`. Body `accountId` cannot reassign ownership.
+`accountId` and **existing** `name`. Body `accountId` cannot reassign
+ownership. Body `name` is ignored so `GSI1PK` (`NAME#…`) is not rewritten
+without the uniqueness check that create uses.
 
 ## Status codes
 
@@ -51,7 +54,8 @@ attribute_exists(PK) AND attribute_exists(SK) AND accountId = :uid
 | PUT 200 | `{ "character": { ... } }` — `accountId` is the stored owner |
 | GET 200 | `{ "character": { ... } }` |
 | GET/PUT 403 | Not owned. Item unchanged on PUT. |
-| GET/PUT 401 | Missing or invalid `X-Internal-Api-Key` |
+| PUT 401 | Missing/invalid `X-Internal-Api-Key`, including a player JWT with no internal key |
+| GET 401 | Missing/invalid `X-Internal-Api-Key` or Bearer JWT |
 
 Look the secret up **by name**. Grant the ZoneServer host / task role
 read-only `secretsmanager:GetSecretValue` on that name. Inject at runtime
