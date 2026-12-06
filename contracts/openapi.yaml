@@ -1,13 +1,14 @@
 openapi: 3.0.3
 info:
   title: MMO Character API
-  version: 0.5.0
+  version: 0.6.0
   description: |
     MMO backend API for character management, authentication, and game metadata catalogs.
     
     **Authentication:**
     - `POST /auth/session` verifies a Firebase ID token (signature, issuer, audience, expiry, revocation) and issues a short-lived HMAC-SHA256 ZoneServer `ticket` (MMO-50) — that field is what the client sends to ZoneServer, not `gameSessionToken`. A UsersTable row must already exist and not be `banned: true`; otherwise 403 `NO_PROFILE` or `BANNED`. Errors use `{ code, message }`.
-    - Character endpoints use Firebase ID tokens or game session JWTs
+    - Character list/create/enter use Firebase ID tokens or game session JWTs. uid is taken only from the verified token.
+    - `GET`/`PUT /characters/{characterId}` also accept ZoneServer S2S auth with header `X-Internal-Api-Key` (MMO-57 / MMO PR 10). GET uid is query `accountId`; PUT uid is body `accountId` (ticket uid). Player JWT paths still take uid only from the token. Body cannot change stored `accountId`.
     - Catalog write endpoints require Firebase ID tokens whose uid has `accountType: admin` in the users table (missing row = player)
     - Catalog read endpoints are unauthenticated (for ZoneServer caching)
     - mmo-admin must call `GET` or `POST /users/me` with the Bearer ID token right after sign-in, before any publish or session ticket
@@ -68,7 +69,7 @@ tags:
   - name: users
     description: Users-table upsert for the signed-in Firebase account
   - name: characters
-    description: Character creation, listing, and world entry
+    description: Character creation, listing, world entry, and owned snapshot load/save
   - name: catalog
     description: Versioned game metadata catalogs
 
@@ -377,6 +378,12 @@ paths:
     post:
       tags: [characters]
       summary: Enter world — returns scoped JWT and zone connection info
+      description: |
+        Loads the character keyed as `ACCOUNT#{uid}` / `CHAR#{characterId}` where
+        `uid` is the verified Firebase or game-session JWT subject. Stored
+        `accountId` must match that uid. A character owned by another account is
+        **404** (existence for other accounts is not leaked). GET/PUT
+        `/characters/{id}` use **403** for the same ownership failure.
       security:
         - bearerAuth: []
       parameters:
@@ -389,11 +396,122 @@ paths:
       responses:
         '200':
           description: Enter world payload
+        '401':
+          description: Missing or invalid Bearer token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Character not found under this uid (missing or not owned)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: "Character not found"
 
   /characters/{characterId}:
+    get:
+      tags: [characters]
+      summary: Load one character snapshot owned by the caller uid
+      description: |
+        **Ownership (MMO-57):** the item is read at `ACCOUNT#{uid}` /
+        `CHAR#{characterId}`. Stored `accountId` must equal that uid.
+
+        - **Player:** `Authorization: Bearer` Firebase ID token or game
+          session JWT. uid is the verified token subject. Query `accountId`
+          is ignored.
+        - **ZoneServer S2S (MMO PR 10):** header `X-Internal-Api-Key` plus
+          query `accountId={ticket uid}`.
+          `GET /characters/{characterId}?accountId={ticket uid}`
+
+        **403** `{ "error": "Character is not owned by this account" }` when
+        the character is missing under this uid or stored `accountId` does not
+        match (same status as PUT). Missing/invalid key or JWT → **401**.
+      security:
+        - bearerAuth: []
+        - internalApiKey: []
+      parameters:
+        - name: characterId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: accountId
+          in: query
+          required: false
+          description: |
+            ZoneServer S2S only. Ticket uid. Required when authenticating with
+            `X-Internal-Api-Key`. Ignored on the player JWT path.
+          schema:
+            type: string
+        - name: X-Internal-Api-Key
+          in: header
+          required: false
+          description: |
+            ZoneServer S2S. Required when not sending a Bearer token. Compared
+            in constant time to JSON `apiKey` from secret
+            `mmo-{stage}/internal-save-api-key`. Missing or wrong key → 401.
+            Never log or commit the value.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Character snapshot
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [character]
+                properties:
+                  character:
+                    $ref: '#/components/schemas/CharacterRecord'
+        '400':
+          description: S2S missing query accountId
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Missing/invalid Bearer token or internal API key
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: |
+            uid does not own this character (missing under this account or
+            stored accountId mismatch). Same status as PUT.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: "Character is not owned by this account"
     put:
       tags: [characters]
-      summary: Save character snapshot (ZoneServer internal)
+      summary: Save character snapshot owned by the caller uid
+      description: |
+        **Ownership (MMO-57):** stored `accountId` must equal the caller uid.
+        The DynamoDB Put is conditional and atomic:
+
+        `attribute_exists(PK) AND attribute_exists(SK) AND accountId = :uid`
+
+        - **Player:** uid from the verified JWT. Body `accountId` is ignored
+          and cannot change ownership, PK, or SK.
+        - **ZoneServer S2S (MMO PR 10):** header `X-Internal-Api-Key`. Body
+          `accountId` is the ticket uid used for the lookup and condition.
+          The write still stores the existing owner; the body cannot reassign
+          `accountId`.
+
+        **403** `{ "error": "Character is not owned by this account" }` when
+        the condition fails. Item unchanged. PUT does not create characters.
+        Missing/invalid key or JWT → **401**.
+      security:
+        - bearerAuth: []
+        - internalApiKey: []
       parameters:
         - name: characterId
           in: path
@@ -403,7 +521,12 @@ paths:
             format: uuid
         - name: X-Internal-Api-Key
           in: header
-          required: true
+          required: false
+          description: |
+            ZoneServer S2S. Required when not sending a Bearer token. Compared
+            in constant time to JSON `apiKey` from secret
+            `mmo-{stage}/internal-save-api-key`. Missing or wrong key → 401.
+            Never log or commit the value.
           schema:
             type: string
       requestBody:
@@ -411,10 +534,40 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/CharacterRecord'
+              $ref: '#/components/schemas/CharacterSaveRequest'
       responses:
         '200':
-          description: Character saved
+          description: Character saved. Response `accountId` is the stored owner uid.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [character]
+                properties:
+                  character:
+                    $ref: '#/components/schemas/CharacterRecord'
+        '400':
+          description: Missing characterId, missing/invalid JSON body, or S2S missing body accountId
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Missing/invalid Bearer token or internal API key
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: |
+            Caller uid does not own this character. Conditional write failed
+            (`attribute_exists` + `accountId = :uid`). Item unchanged.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: "Character is not owned by this account"
 
   /catalog/versions:
     get:
@@ -1152,6 +1305,15 @@ components:
       scheme: bearer
       bearerFormat: JWT
       description: Game session JWT or Firebase ID token
+    internalApiKey:
+      type: apiKey
+      in: header
+      name: X-Internal-Api-Key
+      description: |
+        ZoneServer S2S for GET/PUT /characters/{characterId}. Secret name
+        `mmo-{stage}/internal-save-api-key`, JSON field `apiKey`. GET also
+        requires query `accountId` (ticket uid). PUT body `accountId` is the
+        ticket uid. Never commit or log the value.
     firebaseAuth:
       type: http
       scheme: bearer
@@ -1368,6 +1530,48 @@ components:
           type: string
           description: Optional description of changes
 
+    CharacterSaveRequest:
+      type: object
+      description: |
+        Character snapshot for PUT /characters/{characterId}. Path
+        `{characterId}` always wins. On the player JWT path, body `accountId`
+        is ignored. On the ZoneServer S2S path, body `accountId` is the ticket
+        uid used for the ownership check; the stored owner is never rewritten
+        to a different value.
+      properties:
+        accountId:
+          type: string
+          description: |
+            Player JWT: ignored. ZoneServer S2S: ticket uid (required). Cannot
+            change the stored owner.
+        characterId:
+          type: string
+          description: Ignored. Path `{characterId}` is used instead.
+        name:
+          type: string
+        level:
+          type: integer
+        xp:
+          type: integer
+        money:
+          type: integer
+        hp:
+          type: number
+        maxHp:
+          type: number
+        sp:
+          type: number
+        maxSp:
+          type: number
+        zoneId:
+          type: string
+        x:
+          type: number
+        y:
+          type: number
+        z:
+          type: number
+
     CharacterRecord:
       type: object
       required:
@@ -1376,6 +1580,7 @@ components:
       properties:
         accountId:
           type: string
+          description: Owning Firebase uid. Always the authenticated caller uid on write.
         characterId:
           type: string
         name:

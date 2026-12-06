@@ -11,6 +11,7 @@ import {
   getBearerToken,
   json,
   notFound,
+  readHeader,
   serverError,
   unauthorized,
 } from '../shared/http';
@@ -21,7 +22,7 @@ interface CreateCharacterBody {
 }
 
 async function resolveAccountId(event: Parameters<APIGatewayProxyHandlerV2>[0]): Promise<string | null> {
-  const gameToken = getBearerToken(event.headers?.authorization);
+  const gameToken = getBearerToken(readHeader(event.headers, 'authorization'));
   if (!gameToken) {
     return null;
   }
@@ -80,6 +81,10 @@ export const handler: APIGatewayProxyHandlerV2 = async (event) => {
       const characterId = enterMatch[1];
       const character = await getCharacter(accountId, characterId);
 
+      // Same ownership rule as GET/PUT /characters/{id}: item is keyed under
+      // ACCOUNT#{uid} and stored accountId must match the JWT uid. Enter
+      // returns 404 when the character is missing under this uid. GET/PUT
+      // /characters/{id} return 403 for that failure.
       if (!character) {
         return notFound('Character not found');
       }

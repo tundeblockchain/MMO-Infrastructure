@@ -117,7 +117,8 @@ export class DataStack extends cdk.Stack {
 
     this.internalSaveApiSecret = new secretsmanager.Secret(this, 'InternalSaveApiKey', {
       secretName: `${prefix}/internal-save-api-key`,
-      description: 'API key for ZoneServer -> PUT /characters/{id} saves',
+      description:
+        'API key for ZoneServer GET/PUT /characters/{id} (header X-Internal-Api-Key)',
       generateSecretString: {
         secretStringTemplate: JSON.stringify({}),
         generateStringKey: 'apiKey',

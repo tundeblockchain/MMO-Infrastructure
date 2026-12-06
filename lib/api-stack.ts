@@ -92,7 +92,8 @@ export class ApiStack extends cdk.Stack {
     const charactersSaveFn = createLambda('CharactersSaveFn', {
       functionName: `${prefix}-characters-save`,
       entry: path.join(lambdasDir, 'characters-save', 'handler.ts'),
-      description: 'Save character snapshot (ZoneServer or internal)',
+      description:
+        'GET/PUT /characters/{id} snapshot (JWT uid or ZoneServer X-Internal-Api-Key)',
     });
 
     const catalogFn = createLambda('CatalogFn', {
@@ -194,7 +195,7 @@ export class ApiStack extends cdk.Stack {
 
     this.httpApi.addRoutes({
       path: '/characters/{characterId}',
-      methods: [apigwv2.HttpMethod.PUT],
+      methods: [apigwv2.HttpMethod.GET, apigwv2.HttpMethod.PUT],
       integration: saveIntegration,
     });
 

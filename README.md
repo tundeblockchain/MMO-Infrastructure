@@ -174,17 +174,18 @@ After the Dev stage deploys, note CloudFormation outputs:
 | `ZoneServerTicketSecretName` | ZoneServer ticket HMAC key: Secrets Manager name `mmo-{stage}/zoneserver-ticket` (read JSON `secret`; see [ZoneServer ticket](docs/zoneserver-ticket.md)) |
 | `ZoneServerConnectKeySecretName` | LiteNetLib connect key: Secrets Manager name `mmo-{stage}/zoneserver-connect-key` (read JSON `secret`; inject as `ZONE_CONNECT_KEY_JSON`; see [ZoneServer connect key](docs/zoneserver-connect-key.md)) |
 | `GameJwtSecretArn` | Longer-lived character / enter-world JWT (read `secret` key) |
-| `mmo-dev/internal-save-api-key` | ZoneServer `PUT /characters/{id}` header `X-Internal-Api-Key` |
+| `mmo-dev/internal-save-api-key` | ZoneServer `GET`/`PUT /characters/{id}` header `X-Internal-Api-Key` (JSON `apiKey`) |
 
 ## API endpoints (dev)
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
 | POST | `/auth/session` | Firebase ID token (Bearer or body) | Issue short-lived ZoneServer **`ticket`** (not `gameSessionToken`). UsersTable row required; 403 `NO_PROFILE` → `/users/me`; 403 `BANNED` if `banned: true` |
-| GET | `/characters` | Firebase or game JWT | List characters |
+| GET | `/characters` | Firebase or game JWT | List characters for the token uid |
 | POST | `/characters` | Firebase or game JWT | Create character `{ "name": "..." }` |
-| POST | `/characters/{id}/enter` | Game or Firebase JWT | Enter world + scoped JWT + zone host |
-| PUT | `/characters/{id}` | `X-Internal-Api-Key` | Save character (ZoneServer) |
+| GET | `/characters/{id}` | Firebase/game JWT **or** `X-Internal-Api-Key` | Load one owned character. S2S: `?accountId={ticket uid}`. **403** if not owned |
+| POST | `/characters/{id}/enter` | Game or Firebase JWT | Enter world + scoped JWT + zone host. **404** if missing or not owned |
+| PUT | `/characters/{id}` | Firebase/game JWT **or** `X-Internal-Api-Key` | Save snapshot. S2S body `accountId` = ticket uid; cannot change owner. **403** if not owned |
 | GET | `/catalog/versions/latest` | None | Get latest published version per catalog type |
 | GET | `/catalog/versions` | None | List all published catalog versions |
 | GET | `/catalog/{type}/v/{ver}` | None | Get catalog data by type and version |
@@ -198,6 +199,7 @@ After the Dev stage deploys, note CloudFormation outputs:
 - **[ZoneServer ticket](docs/zoneserver-ticket.md)** — HMAC-SHA256 claims, canonical encoding, Secrets Manager read path, MMO-51 test vector
 - **[ZoneServer connect key](docs/zoneserver-connect-key.md)** — LiteNetLib connect-key secret, `ZONE_CONNECT_KEY_JSON` injection, runbook (MMO-58)
 - **[Operator runbook](docs/runbook.md)** — Post-deploy secrets, local ZoneServer env, future task-role grant
+- **[Character ownership](docs/character-ownership.md)** — MMO-57 GET/PUT `/characters/{id}` uid rule, 403 vs 404, ZoneServer S2S contract
 - **[OpenAPI Specification](contracts/openapi.yaml)** — Complete request/response schemas
 
 ## Local development

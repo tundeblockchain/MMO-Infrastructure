@@ -1,0 +1,495 @@
+/**
+ * MMO-57: GET/PUT /characters/{id} ownership.
+ *
+ * ZoneServer S2S (MMO PR 10): X-Internal-Api-Key + GET ?accountId= / PUT body
+ * accountId (ticket uid). Player JWT: uid from the token only. PUT uses a
+ * DynamoDB conditional write; another user's character is 403 and the item
+ * is unchanged. The owner's PUT succeeds. Missing key → 401.
+ */
+
+import {
+  DynamoDBDocumentClient,
+  GetCommand,
+  PutCommand,
+} from '@aws-sdk/lib-dynamodb';
+import { ConditionalCheckFailedException } from '@aws-sdk/client-dynamodb';
+import { mockClient } from 'aws-sdk-client-mock';
+import type { APIGatewayProxyEventV2 } from 'aws-lambda';
+
+process.env.TABLE_NAME = 'test-game';
+process.env.INTERNAL_SAVE_API_KEY = 'test-internal-save-key';
+
+const ddbMock = mockClient(DynamoDBDocumentClient);
+
+jest.mock('../lambdas/shared/auth', () => {
+  const actual = jest.requireActual('../lambdas/shared/auth') as typeof import('../lambdas/shared/auth');
+  return {
+    ...actual,
+    verifyFirebaseIdToken: jest.fn(),
+    verifyGameSessionToken: jest.fn(),
+  };
+});
+
+import { verifyFirebaseIdToken, verifyGameSessionToken } from '../lambdas/shared/auth';
+import { handler } from '../lambdas/characters-save/handler';
+import { timingSafeEqualString } from '../lambdas/shared/http';
+import { DEFAULT_CHARACTER_STATS } from '../lambdas/shared/models';
+
+const mockVerifyFirebaseIdToken = verifyFirebaseIdToken as jest.MockedFunction<
+  typeof verifyFirebaseIdToken
+>;
+const mockVerifyGameSessionToken = verifyGameSessionToken as jest.MockedFunction<
+  typeof verifyGameSessionToken
+>;
+
+const OWNER_UID = 'firebase-owner-uid';
+const ATTACKER_UID = 'firebase-attacker-uid';
+const CHARACTER_ID = '11111111-2222-4333-8444-555555555555';
+const INTERNAL_KEY = 'test-internal-save-key';
+const TABLE_NAME = 'test-game';
+
+function characterItem(accountId: string, overrides: Record<string, unknown> = {}) {
+  const now = '2024-01-01T00:00:00.000Z';
+  return {
+    PK: `ACCOUNT#${accountId}`,
+    SK: `CHAR#${CHARACTER_ID}`,
+    GSI1PK: 'NAME#hero',
+    GSI1SK: `ACCOUNT#${accountId}`,
+    characterId: CHARACTER_ID,
+    accountId,
+    name: 'Hero',
+    ...DEFAULT_CHARACTER_STATS,
+    hp: 80,
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  };
+}
+
+function storeKey(pk: string, sk: string): string {
+  return `${pk}|${sk}`;
+}
+
+function createMockEvent(
+  method: 'GET' | 'PUT',
+  options?: {
+    characterId?: string;
+    body?: unknown;
+    rawBody?: string;
+    headers?: Record<string, string>;
+    authorization?: string;
+    query?: Record<string, string>;
+  }
+): APIGatewayProxyEventV2 {
+  const characterId = options?.characterId ?? CHARACTER_ID;
+  const path = `/characters/${characterId}`;
+  const query = options?.query ?? {};
+  const rawQueryString = new URLSearchParams(query).toString();
+  return {
+    version: '2.0',
+    routeKey: `${method} /characters/{characterId}`,
+    rawPath: path,
+    rawQueryString,
+    headers: {
+      ...(options?.authorization ? { authorization: options.authorization } : {}),
+      ...(options?.headers ?? {}),
+    },
+    queryStringParameters: Object.keys(query).length > 0 ? query : undefined,
+    pathParameters: { characterId },
+    body:
+      options?.rawBody ??
+      (options?.body !== undefined ? JSON.stringify(options.body) : undefined),
+    requestContext: {
+      accountId: '000000000000',
+      apiId: 'api123',
+      domainName: 'api.example.com',
+      domainPrefix: 'api',
+      http: {
+        method,
+        path,
+        protocol: 'HTTP/1.1',
+        sourceIp: '127.0.0.1',
+        userAgent: 'test',
+      },
+      requestId: 'req123',
+      routeKey: `${method} /characters/{characterId}`,
+      stage: 'test',
+      time: '01/Jan/2024:00:00:00 +0000',
+      timeEpoch: 1704067200000,
+    },
+    isBase64Encoded: false,
+  };
+}
+
+function decodedFirebase(uid: string) {
+  return {
+    uid,
+    aud: 'test-project',
+    auth_time: 1704067200,
+    exp: 1704153600,
+    iat: 1704067200,
+    iss: 'https://securetoken.google.com/test-project',
+    sub: uid,
+  } as never;
+}
+
+function parseResponse(result: unknown): { statusCode: number; body: Record<string, unknown> } {
+  const response = result as { statusCode: number; body: string };
+  return {
+    statusCode: response.statusCode,
+    body: JSON.parse(response.body) as Record<string, unknown>,
+  };
+}
+
+function installInMemoryStore(initialItems: Array<Record<string, unknown>>): Map<string, Record<string, unknown>> {
+  const store = new Map<string, Record<string, unknown>>();
+  for (const item of initialItems) {
+    store.set(storeKey(item.PK as string, item.SK as string), { ...item });
+  }
+
+  ddbMock.on(GetCommand).callsFake((input) => {
+    const item = store.get(storeKey(input.Key.PK as string, input.Key.SK as string));
+    return { Item: item ? { ...item } : undefined };
+  });
+
+  ddbMock.on(PutCommand).callsFake((input) => {
+    const pk = input.Item?.PK as string;
+    const sk = input.Item?.SK as string;
+    const existing = store.get(storeKey(pk, sk));
+    const condition = input.ConditionExpression ?? '';
+    if (condition.includes('attribute_exists')) {
+      const expectedUid = input.ExpressionAttributeValues?.[':uid'];
+      if (!existing || existing.accountId !== expectedUid) {
+        throw new ConditionalCheckFailedException({
+          message: 'The conditional request failed',
+          $metadata: {},
+        });
+      }
+    }
+    store.set(storeKey(pk, sk), { ...(input.Item as Record<string, unknown>) });
+    return {};
+  });
+
+  return store;
+}
+
+describe('timingSafeEqualString', () => {
+  it('accepts equal secrets and rejects mismatches without throwing', () => {
+    expect(timingSafeEqualString(INTERNAL_KEY, INTERNAL_KEY)).toBe(true);
+    expect(timingSafeEqualString(INTERNAL_KEY, 'xxxx-internal-save-key')).toBe(false);
+    expect(timingSafeEqualString(INTERNAL_KEY, 'short')).toBe(false);
+    expect(timingSafeEqualString('', INTERNAL_KEY)).toBe(false);
+  });
+});
+
+describe('MMO-57 characters-save ownership', () => {
+  beforeAll(() => {
+    process.env.TABLE_NAME = TABLE_NAME;
+    process.env.INTERNAL_SAVE_API_KEY = INTERNAL_KEY;
+  });
+
+  beforeEach(() => {
+    ddbMock.reset();
+    jest.clearAllMocks();
+    process.env.INTERNAL_SAVE_API_KEY = INTERNAL_KEY;
+    mockVerifyGameSessionToken.mockRejectedValue(new Error('not a game jwt'));
+  });
+
+  describe('internal GET/PUT cross-user rejects', () => {
+    it('rejects GET ?accountId= of another user with 403', async () => {
+      const original = characterItem(OWNER_UID, { hp: 80 });
+      const store = installInMemoryStore([original]);
+
+      const result = await handler(
+        createMockEvent('GET', {
+          headers: { 'x-internal-api-key': INTERNAL_KEY },
+          query: { accountId: ATTACKER_UID },
+        }),
+        {} as never,
+        {} as never
+      );
+
+      const response = parseResponse(result);
+      expect(response.statusCode).toBe(403);
+      expect(response.body.error).toBe('Character is not owned by this account');
+      expect(store.get(storeKey(`ACCOUNT#${OWNER_UID}`, `CHAR#${CHARACTER_ID}`))).toEqual(
+        original
+      );
+    });
+
+    it('rejects PUT body.accountId of another user with 403 and does not write', async () => {
+      const original = characterItem(OWNER_UID, { hp: 80, money: 42 });
+      const store = installInMemoryStore([original]);
+
+      const result = await handler(
+        createMockEvent('PUT', {
+          headers: { 'x-internal-api-key': INTERNAL_KEY },
+          body: {
+            accountId: ATTACKER_UID,
+            characterId: CHARACTER_ID,
+            hp: 1,
+            money: 0,
+            name: 'Stolen',
+          },
+        }),
+        {} as never,
+        {} as never
+      );
+
+      const response = parseResponse(result);
+      expect(response.statusCode).toBe(403);
+      expect(response.body.error).toBe('Character is not owned by this account');
+      expect(ddbMock.commandCalls(PutCommand)).toHaveLength(0);
+      expect(store.get(storeKey(`ACCOUNT#${OWNER_UID}`, `CHAR#${CHARACTER_ID}`))).toEqual(
+        original
+      );
+    });
+  });
+
+  describe('internal GET/PUT owner succeeds', () => {
+    it('loads GET ?accountId= when it matches the stored owner', async () => {
+      installInMemoryStore([characterItem(OWNER_UID, { hp: 80, name: 'Hero' })]);
+
+      const result = await handler(
+        createMockEvent('GET', {
+          headers: { 'x-internal-api-key': INTERNAL_KEY },
+          query: { accountId: OWNER_UID },
+        }),
+        {} as never,
+        {} as never
+      );
+
+      const response = parseResponse(result);
+      expect(response.statusCode).toBe(200);
+      expect((response.body.character as { accountId: string; hp: number }).accountId).toBe(
+        OWNER_UID
+      );
+      expect((response.body.character as { hp: number }).hp).toBe(80);
+    });
+
+    it('saves PUT when body.accountId matches and does not reassign the owner', async () => {
+      const original = characterItem(OWNER_UID, { hp: 80, money: 42 });
+      const store = installInMemoryStore([original]);
+
+      const result = await handler(
+        createMockEvent('PUT', {
+          headers: { 'x-internal-api-key': INTERNAL_KEY },
+          body: {
+            accountId: OWNER_UID,
+            characterId: '00000000-0000-4000-8000-000000000099',
+            PK: `ACCOUNT#${ATTACKER_UID}`,
+            hp: 55,
+            x: 12,
+            classId: 'ranger',
+          },
+        }),
+        {} as never,
+        {} as never
+      );
+
+      const response = parseResponse(result);
+      expect(response.statusCode).toBe(200);
+      const character = response.body.character as {
+        accountId: string;
+        characterId: string;
+        hp: number;
+      };
+      expect(character.accountId).toBe(OWNER_UID);
+      expect(character.characterId).toBe(CHARACTER_ID);
+      expect(character.hp).toBe(55);
+
+      const put = ddbMock.commandCalls(PutCommand)[0]?.args[0].input;
+      expect(put.ConditionExpression).toBe(
+        'attribute_exists(PK) AND attribute_exists(SK) AND accountId = :uid'
+      );
+      expect(put.ExpressionAttributeValues).toEqual({ ':uid': OWNER_UID });
+      expect(put.Item?.accountId).toBe(OWNER_UID);
+      expect(put.Item?.PK).toBe(`ACCOUNT#${OWNER_UID}`);
+      expect(put.Item?.classId).toBe('ranger');
+      expect(put.TableName).toBe(TABLE_NAME);
+
+      const stored = store.get(storeKey(`ACCOUNT#${OWNER_UID}`, `CHAR#${CHARACTER_ID}`));
+      expect(stored?.accountId).toBe(OWNER_UID);
+      expect(stored?.hp).toBe(55);
+      expect(stored?.money).toBe(42);
+      expect(store.has(storeKey(`ACCOUNT#${ATTACKER_UID}`, `CHAR#${CHARACTER_ID}`))).toBe(
+        false
+      );
+    });
+  });
+
+  describe('player JWT paths keep uid from the token', () => {
+    it('rejects a JWT PUT for another user with 403 even if body.accountId is the owner', async () => {
+      const original = characterItem(OWNER_UID, { hp: 80 });
+      const store = installInMemoryStore([original]);
+      mockVerifyFirebaseIdToken.mockResolvedValueOnce(decodedFirebase(ATTACKER_UID));
+
+      const result = await handler(
+        createMockEvent('PUT', {
+          authorization: 'Bearer attacker-token',
+          body: { accountId: OWNER_UID, hp: 1 },
+        }),
+        {} as never,
+        {} as never
+      );
+
+      const response = parseResponse(result);
+      expect(response.statusCode).toBe(403);
+      expect(ddbMock.commandCalls(PutCommand)).toHaveLength(0);
+      expect(store.get(storeKey(`ACCOUNT#${OWNER_UID}`, `CHAR#${CHARACTER_ID}`))).toEqual(
+        original
+      );
+    });
+
+    it("saves the owner's JWT PUT and ignores body accountId", async () => {
+      installInMemoryStore([characterItem(OWNER_UID, { hp: 80 })]);
+      mockVerifyFirebaseIdToken.mockResolvedValueOnce(decodedFirebase(OWNER_UID));
+
+      const result = await handler(
+        createMockEvent('PUT', {
+          authorization: 'Bearer owner-token',
+          body: { accountId: ATTACKER_UID, hp: 70 },
+        }),
+        {} as never,
+        {} as never
+      );
+
+      const response = parseResponse(result);
+      expect(response.statusCode).toBe(200);
+      expect((response.body.character as { accountId: string }).accountId).toBe(OWNER_UID);
+    });
+
+    it('ignores query accountId on the JWT GET path', async () => {
+      installInMemoryStore([characterItem(OWNER_UID)]);
+      mockVerifyFirebaseIdToken.mockResolvedValueOnce(decodedFirebase(ATTACKER_UID));
+
+      const result = await handler(
+        createMockEvent('GET', {
+          authorization: 'Bearer attacker-token',
+          query: { accountId: OWNER_UID },
+        }),
+        {} as never,
+        {} as never
+      );
+
+      expect(parseResponse(result).statusCode).toBe(403);
+    });
+
+    it('accepts a verified game session JWT', async () => {
+      installInMemoryStore([characterItem(OWNER_UID)]);
+      mockVerifyGameSessionToken.mockResolvedValueOnce({
+        sub: OWNER_UID,
+        accountId: OWNER_UID,
+        characterId: CHARACTER_ID,
+        stage: 'dev',
+      });
+
+      const result = await handler(
+        createMockEvent('PUT', {
+          authorization: 'Bearer game-jwt',
+          body: { hp: 90 },
+        }),
+        {} as never,
+        {} as never
+      );
+
+      expect(parseResponse(result).statusCode).toBe(200);
+      expect(mockVerifyFirebaseIdToken).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('internal key', () => {
+    it('returns 401 when the internal API key is missing', async () => {
+      const result = await handler(
+        createMockEvent('GET', { query: { accountId: OWNER_UID } }),
+        {} as never,
+        {} as never
+      );
+      expect(parseResponse(result).statusCode).toBe(401);
+      expect(ddbMock.commandCalls(GetCommand)).toHaveLength(0);
+    });
+
+    it('returns 401 when the internal API key is wrong', async () => {
+      const result = await handler(
+        createMockEvent('PUT', {
+          headers: {
+            'x-internal-api-key': 'wrong-key',
+          },
+          body: { accountId: OWNER_UID, hp: 1 },
+        }),
+        {} as never,
+        {} as never
+      );
+
+      expect(parseResponse(result).statusCode).toBe(401);
+      expect(ddbMock.commandCalls(PutCommand)).toHaveLength(0);
+    });
+
+    it('returns 401 when the configured key is missing', async () => {
+      delete process.env.INTERNAL_SAVE_API_KEY;
+      const result = await handler(
+        createMockEvent('GET', {
+          headers: { 'x-internal-api-key': INTERNAL_KEY },
+          query: { accountId: OWNER_UID },
+        }),
+        {} as never,
+        {} as never
+      );
+      expect(parseResponse(result).statusCode).toBe(401);
+    });
+
+    it('returns 400 when S2S GET is missing query accountId', async () => {
+      const result = await handler(
+        createMockEvent('GET', {
+          headers: { 'x-internal-api-key': INTERNAL_KEY },
+        }),
+        {} as never,
+        {} as never
+      );
+      const response = parseResponse(result);
+      expect(response.statusCode).toBe(400);
+      expect(response.body.error).toBe('accountId query parameter is required');
+    });
+
+    it('returns 400 when S2S PUT is missing body accountId', async () => {
+      const result = await handler(
+        createMockEvent('PUT', {
+          headers: { 'x-internal-api-key': INTERNAL_KEY },
+          body: { hp: 1 },
+        }),
+        {} as never,
+        {} as never
+      );
+      const response = parseResponse(result);
+      expect(response.statusCode).toBe(400);
+      expect(response.body.error).toBe('accountId is required');
+    });
+
+    it('returns 403 when DynamoDB conditional check fails; item unchanged', async () => {
+      const original = characterItem(OWNER_UID);
+      const store = installInMemoryStore([original]);
+      mockVerifyFirebaseIdToken.mockResolvedValueOnce(decodedFirebase(OWNER_UID));
+      ddbMock.on(PutCommand).callsFake(() => {
+        throw new ConditionalCheckFailedException({
+          message: 'The conditional request failed',
+          $metadata: {},
+        });
+      });
+
+      const result = await handler(
+        createMockEvent('PUT', {
+          authorization: 'Bearer owner-token',
+          body: { hp: 10 },
+        }),
+        {} as never,
+        {} as never
+      );
+
+      const response = parseResponse(result);
+      expect(response.statusCode).toBe(403);
+      expect(store.get(storeKey(`ACCOUNT#${OWNER_UID}`, `CHAR#${CHARACTER_ID}`))).toEqual(
+        original
+      );
+    });
+  });
+});
