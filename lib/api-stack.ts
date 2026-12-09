@@ -142,8 +142,8 @@ export class ApiStack extends cdk.Stack {
 
     props.internalSaveApiSecret.grantRead(charactersSaveFn);
     charactersSaveFn.addEnvironment(
-      'INTERNAL_SAVE_API_KEY',
-      props.internalSaveApiSecret.secretValueFromJson('apiKey').unsafeUnwrap()
+      'INTERNAL_SAVE_API_SECRET_ARN',
+      props.internalSaveApiSecret.secretArn
     );
 
     this.httpApi = new apigwv2.HttpApi(this, 'HttpApi', {

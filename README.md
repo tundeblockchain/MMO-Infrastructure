@@ -174,7 +174,7 @@ After the Dev stage deploys, note CloudFormation outputs:
 | `ZoneServerTicketSecretName` | ZoneServer ticket HMAC key: Secrets Manager name `mmo-{stage}/zoneserver-ticket` (read JSON `secret`; see [ZoneServer ticket](docs/zoneserver-ticket.md)) |
 | `ZoneServerConnectKeySecretName` | LiteNetLib connect key: Secrets Manager name `mmo-{stage}/zoneserver-connect-key` (read JSON `secret`; inject as `ZONE_CONNECT_KEY_JSON`; see [ZoneServer connect key](docs/zoneserver-connect-key.md)) |
 | `GameJwtSecretArn` | Longer-lived character / enter-world JWT (read `secret` key) |
-| `mmo-dev/internal-save-api-key` | ZoneServer `GET`/`PUT /characters/{id}` header `X-Internal-Api-Key` (JSON `apiKey`) |
+| `mmo-dev/internal-save-api-key` | ZoneServer `GET`/`PUT /characters/{id}` header `X-Internal-Api-Key` (JSON `apiKey`). The characters-save Lambda receives only `INTERNAL_SAVE_API_SECRET_ARN` and reads `apiKey` at runtime. |
 
 ## API endpoints (dev)
 

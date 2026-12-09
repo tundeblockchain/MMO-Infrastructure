@@ -13,13 +13,12 @@ import {
   PutCommand,
 } from '@aws-sdk/lib-dynamodb';
 import { ConditionalCheckFailedException } from '@aws-sdk/client-dynamodb';
+import { GetSecretValueCommand, SecretsManagerClient } from '@aws-sdk/client-secrets-manager';
 import { mockClient } from 'aws-sdk-client-mock';
 import type { APIGatewayProxyEventV2 } from 'aws-lambda';
 
 process.env.TABLE_NAME = 'test-game';
-process.env.INTERNAL_SAVE_API_KEY = 'test-internal-save-key';
-
-const ddbMock = mockClient(DynamoDBDocumentClient);
+process.env.INTERNAL_SAVE_API_SECRET_ARN = 'test-internal-save-api-secret';
 
 jest.mock('../lambdas/shared/auth', () => {
   const actual = jest.requireActual('../lambdas/shared/auth') as typeof import('../lambdas/shared/auth');
@@ -31,9 +30,15 @@ jest.mock('../lambdas/shared/auth', () => {
 });
 
 import { verifyFirebaseIdToken, verifyGameSessionToken } from '../lambdas/shared/auth';
-import { handler } from '../lambdas/characters-save/handler';
+import {
+  handler,
+  resetInternalSaveApiKeyCache,
+} from '../lambdas/characters-save/handler';
 import { timingSafeEqualString } from '../lambdas/shared/http';
 import { DEFAULT_CHARACTER_STATS } from '../lambdas/shared/models';
+
+const ddbMock = mockClient(DynamoDBDocumentClient);
+const secretsMock = mockClient(SecretsManagerClient);
 
 const mockVerifyFirebaseIdToken = verifyFirebaseIdToken as jest.MockedFunction<
   typeof verifyFirebaseIdToken
@@ -47,6 +52,7 @@ const ATTACKER_UID = 'firebase-attacker-uid';
 const CHARACTER_ID = '11111111-2222-4333-8444-555555555555';
 const INTERNAL_KEY = 'test-internal-save-key';
 const TABLE_NAME = 'test-game';
+const TEST_SECRET_ID = 'test-internal-save-api-secret';
 
 function characterItem(accountId: string, overrides: Record<string, unknown> = {}) {
   const now = '2024-01-01T00:00:00.000Z';
@@ -182,20 +188,35 @@ describe('timingSafeEqualString', () => {
   });
 });
 
+function mockInternalSaveSecret(apiKey: string = INTERNAL_KEY): void {
+  secretsMock.on(GetSecretValueCommand).resolves({
+    SecretString: JSON.stringify({ apiKey }),
+  });
+}
+
 describe('MMO-57 characters-save ownership', () => {
   beforeAll(() => {
     process.env.TABLE_NAME = TABLE_NAME;
-    process.env.INTERNAL_SAVE_API_KEY = INTERNAL_KEY;
+    process.env.INTERNAL_SAVE_API_SECRET_ARN = TEST_SECRET_ID;
   });
 
   beforeEach(() => {
     ddbMock.reset();
+    secretsMock.reset();
+    resetInternalSaveApiKeyCache();
     jest.clearAllMocks();
     mockVerifyFirebaseIdToken.mockReset();
     mockVerifyGameSessionToken.mockReset();
-    process.env.INTERNAL_SAVE_API_KEY = INTERNAL_KEY;
+    process.env.INTERNAL_SAVE_API_SECRET_ARN = TEST_SECRET_ID;
+    delete process.env.INTERNAL_SAVE_API_KEY_CACHE_TTL_MS;
+    mockInternalSaveSecret();
     mockVerifyGameSessionToken.mockRejectedValue(new Error('not a game jwt'));
     mockVerifyFirebaseIdToken.mockRejectedValue(new Error('not a firebase token'));
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
   });
 
   describe('internal GET/PUT cross-user rejects', () => {
@@ -472,9 +493,66 @@ describe('MMO-57 characters-save ownership', () => {
       expect(ddbMock.commandCalls(PutCommand)).toHaveLength(0);
     });
 
-    it('returns 401 when the configured key is missing', async () => {
-      delete process.env.INTERNAL_SAVE_API_KEY;
+    it('returns 500 and does not write when the secret ARN is missing', async () => {
+      delete process.env.INTERNAL_SAVE_API_SECRET_ARN;
+      const original = characterItem(OWNER_UID);
+      installInMemoryStore([original]);
+
       const result = await handler(
+        createMockEvent('PUT', {
+          headers: { 'x-internal-api-key': INTERNAL_KEY },
+          body: { accountId: OWNER_UID, hp: 1 },
+        }),
+        {} as never,
+        {} as never
+      );
+      expect(parseResponse(result).statusCode).toBe(500);
+      expect(ddbMock.commandCalls(PutCommand)).toHaveLength(0);
+    });
+
+    it('returns 500 and does not write when Secrets Manager fetch fails', async () => {
+      secretsMock.on(GetSecretValueCommand).rejects(new Error('secrets manager unavailable'));
+      const original = characterItem(OWNER_UID, { hp: 80 });
+      const store = installInMemoryStore([original]);
+
+      const result = await handler(
+        createMockEvent('PUT', {
+          headers: { 'x-internal-api-key': INTERNAL_KEY },
+          body: { accountId: OWNER_UID, hp: 1 },
+        }),
+        {} as never,
+        {} as never
+      );
+
+      expect(parseResponse(result).statusCode).toBe(500);
+      expect(ddbMock.commandCalls(PutCommand)).toHaveLength(0);
+      expect(store.get(storeKey(`ACCOUNT#${OWNER_UID}`, `CHAR#${CHARACTER_ID}`))).toEqual(
+        original
+      );
+    });
+
+    it('returns 500 and does not write when the secret has no apiKey', async () => {
+      secretsMock.on(GetSecretValueCommand).resolves({
+        SecretString: JSON.stringify({}),
+      });
+
+      const result = await handler(
+        createMockEvent('PUT', {
+          headers: { 'x-internal-api-key': INTERNAL_KEY },
+          body: { accountId: OWNER_UID, hp: 1 },
+        }),
+        {} as never,
+        {} as never
+      );
+
+      expect(parseResponse(result).statusCode).toBe(500);
+      expect(ddbMock.commandCalls(PutCommand)).toHaveLength(0);
+    });
+
+    it('caches the apiKey from Secrets Manager across requests', async () => {
+      installInMemoryStore([characterItem(OWNER_UID, { hp: 80 })]);
+
+      await handler(
         createMockEvent('GET', {
           headers: { 'x-internal-api-key': INTERNAL_KEY },
           query: { accountId: OWNER_UID },
@@ -482,7 +560,66 @@ describe('MMO-57 characters-save ownership', () => {
         {} as never,
         {} as never
       );
-      expect(parseResponse(result).statusCode).toBe(401);
+      await handler(
+        createMockEvent('GET', {
+          headers: { 'x-internal-api-key': INTERNAL_KEY },
+          query: { accountId: OWNER_UID },
+        }),
+        {} as never,
+        {} as never
+      );
+
+      expect(secretsMock.commandCalls(GetSecretValueCommand)).toHaveLength(1);
+    });
+
+    it('refetches the apiKey after the cache TTL so a rotated key is picked up', async () => {
+      installInMemoryStore([characterItem(OWNER_UID, { hp: 80 })]);
+      const nowSpy = jest.spyOn(Date, 'now');
+      process.env.INTERNAL_SAVE_API_KEY_CACHE_TTL_MS = '60';
+
+      try {
+        nowSpy.mockReturnValue(1_000);
+
+        const first = await handler(
+          createMockEvent('GET', {
+            headers: { 'x-internal-api-key': INTERNAL_KEY },
+            query: { accountId: OWNER_UID },
+          }),
+          {} as never,
+          {} as never
+        );
+        expect(parseResponse(first).statusCode).toBe(200);
+
+        secretsMock.reset();
+        secretsMock.on(GetSecretValueCommand).resolves({
+          SecretString: JSON.stringify({ apiKey: 'rotated-internal-save-key' }),
+        });
+        nowSpy.mockReturnValue(1_000 + 61);
+
+        const stale = await handler(
+          createMockEvent('GET', {
+            headers: { 'x-internal-api-key': INTERNAL_KEY },
+            query: { accountId: OWNER_UID },
+          }),
+          {} as never,
+          {} as never
+        );
+        expect(parseResponse(stale).statusCode).toBe(401);
+
+        const rotated = await handler(
+          createMockEvent('GET', {
+            headers: { 'x-internal-api-key': 'rotated-internal-save-key' },
+            query: { accountId: OWNER_UID },
+          }),
+          {} as never,
+          {} as never
+        );
+        expect(parseResponse(rotated).statusCode).toBe(200);
+        expect(secretsMock.commandCalls(GetSecretValueCommand)).toHaveLength(1);
+      } finally {
+        nowSpy.mockRestore();
+        delete process.env.INTERNAL_SAVE_API_KEY_CACHE_TTL_MS;
+      }
     });
 
     it('returns 400 when S2S GET is missing query accountId', async () => {
