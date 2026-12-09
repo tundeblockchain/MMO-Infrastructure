@@ -1,5 +1,5 @@
 /**
- * Character by-id Lambda — MMO-57
+ * Character by-id Lambda — MMO-57 / MMO-64
  *
  * GET  /characters/{characterId}              player JWT, or ZoneServer S2S
  * GET  /characters/{characterId}?accountId=   ZoneServer S2S (ticket uid)
@@ -8,7 +8,8 @@
  * Ownership: stored accountId must equal the caller uid.
  *
  * - GET player: uid from verified Firebase / game-session JWT (never query).
- * - GET/PUT ZoneServer: X-Internal-Api-Key compared in constant time.
+ * - GET/PUT ZoneServer: X-Internal-Api-Key compared in constant time to
+ *   Secrets Manager JSON field `apiKey` (INTERNAL_SAVE_API_SECRET_ARN).
  *   GET uid = query accountId. PUT uid = body accountId (ticket uid).
  * - PUT is not a player write path. JWT-only PUT → 401.
  * - Body cannot change stored accountId or name (GSI1PK stays NAME#{existing}).
@@ -18,10 +19,15 @@
  * GET/PUT mismatch or not under this uid → 403
  * `{ error: "Character is not owned by this account" }`.
  *
- * Missing/invalid internal key or JWT → 401. Tokens and keys are never logged.
+ * Missing/invalid internal key or JWT → 401. If the secret cannot be read or
+ * has no apiKey, fail closed (500, no write). Tokens and keys are never logged.
  */
 
 import { APIGatewayProxyHandlerV2 } from 'aws-lambda';
+import {
+  GetSecretValueCommand,
+  SecretsManagerClient,
+} from '@aws-sdk/client-secrets-manager';
 import { verifyFirebaseIdToken, verifyGameSessionToken } from '../shared/auth';
 import {
   CharacterOwnershipError,
@@ -43,8 +49,14 @@ import { CharacterRecord } from '../shared/models';
 
 type JwtAuth = { ok: true; via: 'jwt'; accountId: string };
 type InternalAuth = { ok: true; via: 'internal' };
-type AuthFailure = { ok: false; status: 401; message: string };
+type AuthFailure = { ok: false; status: 401 | 500; message: string };
 type AuthResult = JwtAuth | InternalAuth | AuthFailure;
+
+const secretsClient = new SecretsManagerClient({});
+const DEFAULT_CACHE_TTL_MS = 60_000;
+
+let cachedApiKey: string | null = null;
+let cachedAtMs = 0;
 
 const BY_ID_PATH = /^\/characters\/([^/]+)$/;
 const NOT_OWNED = 'Character is not owned by this account';
@@ -69,12 +81,67 @@ function queryAccountId(
   return trimmed ? trimmed : undefined;
 }
 
-function internalKeyAccepted(providedKey: string): boolean {
-  const configuredKey = process.env.INTERNAL_SAVE_API_KEY;
-  if (!configuredKey) {
-    return false;
+function cacheTtlMs(): number {
+  const parsed = Number(process.env.INTERNAL_SAVE_API_KEY_CACHE_TTL_MS ?? DEFAULT_CACHE_TTL_MS);
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    return DEFAULT_CACHE_TTL_MS;
   }
-  return timingSafeEqualString(providedKey, configuredKey);
+  return parsed;
+}
+
+/** Test-only: drop the in-process cache. */
+export function resetInternalSaveApiKeyCache(): void {
+  cachedApiKey = null;
+  cachedAtMs = 0;
+}
+
+/**
+ * Load JSON field `apiKey` from Secrets Manager. Cached in module scope with a
+ * short TTL so a rotated key is picked up. Never logs the key.
+ */
+export async function getInternalSaveApiKey(): Promise<string> {
+  const now = Date.now();
+  if (cachedApiKey && now - cachedAtMs < cacheTtlMs()) {
+    return cachedApiKey;
+  }
+
+  const secretArn = process.env.INTERNAL_SAVE_API_SECRET_ARN;
+  if (!secretArn) {
+    throw new Error('INTERNAL_SAVE_API_SECRET_ARN is not configured');
+  }
+
+  const response = await secretsClient.send(
+    new GetSecretValueCommand({ SecretId: secretArn })
+  );
+
+  if (!response.SecretString) {
+    throw new Error('Internal save API key secret is empty');
+  }
+
+  let parsed: { apiKey?: unknown };
+  try {
+    parsed = JSON.parse(response.SecretString) as { apiKey?: unknown };
+  } catch {
+    throw new Error('Internal save API key secret is not valid JSON');
+  }
+
+  if (typeof parsed.apiKey !== 'string' || parsed.apiKey.length === 0) {
+    throw new Error('Internal save API key JSON must contain an "apiKey" field');
+  }
+
+  cachedApiKey = parsed.apiKey;
+  cachedAtMs = now;
+  return cachedApiKey;
+}
+
+async function acceptInternalKey(providedKey: string): Promise<boolean | 'unavailable'> {
+  try {
+    const configuredKey = await getInternalSaveApiKey();
+    return timingSafeEqualString(providedKey, configuredKey);
+  } catch (err) {
+    console.error('Failed to load internal save API key from Secrets Manager', err);
+    return 'unavailable';
+  }
 }
 
 /**
@@ -89,14 +156,22 @@ async function authenticate(
     if (providedKey === undefined) {
       return { ok: false, status: 401, message: 'X-Internal-Api-Key is required' };
     }
-    if (!internalKeyAccepted(providedKey)) {
+    const accepted = await acceptInternalKey(providedKey);
+    if (accepted === 'unavailable') {
+      return { ok: false, status: 500, message: 'Internal server error' };
+    }
+    if (!accepted) {
       return { ok: false, status: 401, message: 'Invalid internal API key' };
     }
     return { ok: true, via: 'internal' };
   }
 
   if (providedKey !== undefined) {
-    if (!internalKeyAccepted(providedKey)) {
+    const accepted = await acceptInternalKey(providedKey);
+    if (accepted === 'unavailable') {
+      return { ok: false, status: 500, message: 'Internal server error' };
+    }
+    if (!accepted) {
       return { ok: false, status: 401, message: 'Invalid internal API key' };
     }
     return { ok: true, via: 'internal' };
@@ -165,6 +240,9 @@ export const handler: APIGatewayProxyHandlerV2 = async (event) => {
 
     const auth = await authenticate(event, method);
     if (!auth.ok) {
+      if (auth.status === 500) {
+        return serverError(auth.message);
+      }
       return unauthorized(auth.message);
     }
 
