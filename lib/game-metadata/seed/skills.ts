@@ -1157,6 +1157,7 @@ const WARDEN_SKILLS: SkillDefinition[] = [
     displayName: 'Mend',
     description: '1.70 Healing Power + 0.50 INT. +15 Judgement.',
     kind: 'active',
+    effect: 'heal',
     resourceId: null,
     resourceCost: 0,
     resourceEffects: [

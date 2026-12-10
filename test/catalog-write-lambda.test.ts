@@ -500,6 +500,61 @@ describe('Catalog Write Lambda Handler', () => {
       expect(response.statusCode).toBe(400);
       expect(JSON.parse(response.body).error).toContain('empty array');
     });
+
+    it('should return 400 when skill effect is not damage or heal', async () => {
+      ddbMock.on(QueryCommand).resolves({ Items: [] });
+      ddbMock.on(PutCommand).resolves({});
+
+      const event = createMockEvent('POST', '/catalog/skill/versions', {
+        authorization: VALID_TOKEN,
+        body: {
+          data: [
+            { skillId: 'warden_mend', displayName: 'Mend', effect: 'buff' },
+          ],
+        },
+      });
+
+      const result = await handler(event, {} as never, {} as never);
+      const response = result as { statusCode: number; body: string };
+
+      expect(response.statusCode).toBe(400);
+      expect(JSON.parse(response.body).error).toContain('effect');
+      expect(JSON.parse(response.body).error).toContain('damage');
+      expect(JSON.parse(response.body).error).toContain('heal');
+    });
+
+    it('should return 400 when one skill in the array has an invalid effect', async () => {
+      const event = createMockEvent('POST', '/catalog/skill/versions', {
+        authorization: VALID_TOKEN,
+        body: {
+          data: [
+            { skillId: 'vanguard_cleaving_strike', effect: 'damage' },
+            { skillId: 'warden_mend', effect: 'hot' },
+          ],
+        },
+      });
+
+      const result = await handler(event, {} as never, {} as never);
+      const response = result as { statusCode: number; body: string };
+
+      expect(response.statusCode).toBe(400);
+      expect(JSON.parse(response.body).error).toContain('skill[1].effect');
+    });
+
+    it('should return 400 when skill effect is not a string', async () => {
+      const event = createMockEvent('POST', '/catalog/skill/versions', {
+        authorization: VALID_TOKEN,
+        body: {
+          data: [{ skillId: 'warden_mend', effect: 1 }],
+        },
+      });
+
+      const result = await handler(event, {} as never, {} as never);
+      const response = result as { statusCode: number; body: string };
+
+      expect(response.statusCode).toBe(400);
+      expect(JSON.parse(response.body).error).toContain('effect');
+    });
   });
 
   describe('Route Handling', () => {
@@ -907,6 +962,94 @@ describe('Admin Publish Scenarios (MMO-11)', () => {
       const response = result as { statusCode: number; body: string };
 
       expect(response.statusCode).toBe(201);
+    });
+
+    it('should accept skill with effect heal (MMO-73)', async () => {
+      let capturedItem: unknown = null;
+      ddbMock.on(PutCommand).callsFake((input) => {
+        capturedItem = input.Item;
+        return {};
+      });
+
+      const skillData = [
+        {
+          skillId: 'warden_mend',
+          classId: 'warden',
+          displayName: 'Mend',
+          description: '1.70 Healing Power + 0.50 INT. +15 Judgement.',
+          kind: 'active',
+          effect: 'heal',
+          resourceId: null,
+          resourceCost: 0,
+          cooldownSeconds: 3,
+          charges: 1,
+          chargeRechargeSeconds: 0,
+          castTimeSeconds: 0.45,
+          castableWhileMoving: false,
+          range: 30,
+          coefficients: {
+            basePower: 1.70,
+            scaling: [
+              { stat: 'healingPower', coefficient: 1.70 },
+              { stat: 'intellect', coefficient: 0.50 },
+            ],
+          },
+          unlockLevel: 4,
+          iconPath: 'icons/skills/warden/mend.png',
+        },
+      ];
+
+      const event = createMockEvent('POST', '/catalog/skill/versions', {
+        authorization: VALID_TOKEN,
+        body: { data: skillData },
+      });
+
+      const result = await handler(event, {} as never, {} as never);
+      const response = result as { statusCode: number; body: string };
+
+      expect(response.statusCode).toBe(201);
+      const stored = capturedItem as { data: Array<{ effect?: string }> };
+      expect(stored.data[0].effect).toBe('heal');
+    });
+
+    it('should accept skill with omitted effect and store it unchanged', async () => {
+      let capturedItem: unknown = null;
+      ddbMock.on(PutCommand).callsFake((input) => {
+        capturedItem = input.Item;
+        return {};
+      });
+
+      const skillData = [
+        {
+          skillId: 'vanguard_cleaving_strike',
+          classId: 'vanguard',
+          displayName: 'Cleaving Strike',
+          kind: 'active',
+          resourceId: null,
+          resourceCost: 0,
+          cooldownSeconds: 0,
+          charges: 1,
+          chargeRechargeSeconds: 0,
+          castTimeSeconds: 0,
+          castableWhileMoving: false,
+          range: 0,
+          coefficients: { basePower: 1.5, scaling: [] },
+          unlockLevel: 1,
+          iconPath: 'icons/skills/vanguard/cleaving_strike.png',
+        },
+      ];
+
+      const event = createMockEvent('POST', '/catalog/skill/versions', {
+        authorization: VALID_TOKEN,
+        body: { data: skillData },
+      });
+
+      const result = await handler(event, {} as never, {} as never);
+      const response = result as { statusCode: number; body: string };
+
+      expect(response.statusCode).toBe(201);
+      const stored = capturedItem as { data: Array<{ effect?: string }> };
+      expect(stored.data[0].effect).toBeUndefined();
     });
 
     it('should accept reaction skill with internalCooldownSeconds', async () => {

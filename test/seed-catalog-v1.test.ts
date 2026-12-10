@@ -125,6 +125,22 @@ describe('Seed Catalog V1 - Exact Spec Values', () => {
     });
   });
 
+  describe('Mend - Skill Effect (MMO-73)', () => {
+    const mend = SKILLS_V1.find(s => s.skillId === 'warden_mend')!;
+
+    it('should set effect to heal', () => {
+      expect(mend).toBeDefined();
+      expect(mend.effect).toBe('heal');
+    });
+
+    it('should keep healing coefficients 1.70 Healing Power + 0.50 INT', () => {
+      expect(mend.coefficients.basePower).toBe(1.70);
+      const healingPowerScaling = mend.coefficients.scaling.find(s => s.stat === 'healingPower');
+      expect(healingPowerScaling).toBeDefined();
+      expect(healingPowerScaling!.coefficient).toBe(1.70);
+    });
+  });
+
   describe('Divine Intervention - Exact Values', () => {
     const divineIntervention = SKILLS_V1.find(s => s.skillId === 'warden_divine_intervention')!;
 

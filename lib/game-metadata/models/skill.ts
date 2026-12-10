@@ -10,9 +10,11 @@
  * - Stagger coefficients
  * - PvP multipliers
  * - Per-stack and conditional coefficients
+ *
+ * MMO-73: optional effect ('damage' | 'heal'), default 'damage' when omitted.
  */
 
-import { ClassId, ElementId, ResourceId, SkillKind } from './common';
+import { ClassId, ElementId, ResourceId, SkillEffect, SkillKind } from './common';
 
 export interface ScalingVector {
   /** Stat that contributes to scaling */
@@ -201,6 +203,11 @@ export interface SkillDefinition {
   description: string;
   /** Activation type */
   kind: SkillKind;
+  /**
+   * Combat outcome. ZoneServer treats `"heal"` as healing.
+   * Optional; omitted values default to `"damage"`.
+   */
+  effect?: SkillEffect;
   /** Resource consumed (null for no cost) - DEPRECATED: use resourceEffects */
   resourceId: ResourceId | null;
   /** Resource cost amount - DEPRECATED: use resourceEffects */
