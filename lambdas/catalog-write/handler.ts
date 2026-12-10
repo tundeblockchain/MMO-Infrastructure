@@ -53,8 +53,14 @@ const CATALOG_TYPES = [
 
 type CatalogType = (typeof CATALOG_TYPES)[number];
 
+const SKILL_EFFECTS = ['damage', 'heal'] as const;
+
 function isCatalogType(value: string): value is CatalogType {
   return CATALOG_TYPES.includes(value as CatalogType);
+}
+
+function isSkillEffect(value: unknown): value is (typeof SKILL_EFFECTS)[number] {
+  return typeof value === 'string' && (SKILL_EFFECTS as readonly string[]).includes(value);
 }
 
 function catalogPk(catalogType: string): string {
@@ -267,9 +273,34 @@ function validateCatalogData(catalogType: CatalogType, data: unknown): string | 
       if (data.length === 0) {
         return `${catalogType} data must not be an empty array`;
       }
+      if (catalogType === 'skill') {
+        return validateSkillEffects(data);
+      }
       break;
   }
 
+  return null;
+}
+
+/**
+ * Validate optional skill `effect` (MMO-73).
+ * Absent is allowed (defaults to "damage"). Other values are rejected.
+ * Does not rewrite the payload — published versions store what was posted.
+ */
+function validateSkillEffects(data: unknown[]): string | null {
+  for (let i = 0; i < data.length; i++) {
+    const skill = data[i];
+    if (skill === null || typeof skill !== 'object' || Array.isArray(skill)) {
+      continue;
+    }
+    const effect = (skill as { effect?: unknown }).effect;
+    if (effect === undefined) {
+      continue;
+    }
+    if (!isSkillEffect(effect)) {
+      return `skill[${i}].effect must be one of: ${SKILL_EFFECTS.join(', ')}`;
+    }
+  }
   return null;
 }
 

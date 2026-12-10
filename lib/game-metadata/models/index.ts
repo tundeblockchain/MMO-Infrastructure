@@ -10,6 +10,7 @@ export {
   CatalogStatus,
   ResourceId,
   SkillKind,
+  SkillEffect,
   ElementId,
   ResonanceId,
   StatusCategory,

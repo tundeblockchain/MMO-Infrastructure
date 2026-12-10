@@ -371,6 +371,33 @@ describe('OpenAPI spec vs seed catalogs (MMO-31)', () => {
     });
   });
 
+  describe('SkillDefinition effect (MMO-73)', () => {
+    const skillProps = schemas.SkillDefinition.properties as JsonSchema;
+    const effect = skillProps.effect as JsonSchema;
+    const required = schemas.SkillDefinition.required as string[];
+
+    it('declares optional effect enum damage | heal with default damage', () => {
+      expect(effect).toBeDefined();
+      expect(effect.type).toBe('string');
+      expect(effect.enum).toEqual(['damage', 'heal']);
+      expect(effect.default).toBe('damage');
+      expect(required).not.toContain('effect');
+    });
+
+    it('accepts omitted effect, damage, and heal', () => {
+      const base = { ...SKILLS_V1[0] };
+      const { effect: _omitted, ...withoutEffect } = base as typeof base & { effect?: string };
+      expectValid(validateSkill!, withoutEffect, 'omitted effect');
+      expectValid(validateSkill!, { ...base, effect: 'damage' }, 'effect damage');
+      expectValid(validateSkill!, { ...base, effect: 'heal' }, 'effect heal');
+    });
+
+    it('rejects values other than damage or heal', () => {
+      expect(validateSkill!({ ...SKILLS_V1[0], effect: 'buff' })).toBe(false);
+      expect(validateSkill!({ ...SKILLS_V1[0], effect: 'Heal' })).toBe(false);
+    });
+  });
+
   describe('identity ids and ResourceId', () => {
     const baseClass = { ...CLASSES_V1[0] };
 

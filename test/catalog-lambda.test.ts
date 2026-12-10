@@ -513,6 +513,59 @@ describe('Admin Entity Response Shapes (MMO-10)', () => {
       expect(skillEntity.resourceEffects).toBeDefined();
       expect(skillEntity.resourceEffects[0].isPercentOfMax).toBe(false);
     });
+
+    it('should return stored effect when present and not rewrite omitted effect (MMO-73)', async () => {
+      const skillData = [
+        {
+          skillId: 'warden_mend',
+          classId: 'warden',
+          displayName: 'Mend',
+          kind: 'active',
+          effect: 'heal',
+          resourceId: null,
+          resourceCost: 0,
+          cooldownSeconds: 3,
+          charges: 1,
+          chargeRechargeSeconds: 0,
+          castTimeSeconds: 0.45,
+          castableWhileMoving: false,
+          range: 30,
+          coefficients: { basePower: 1.7, scaling: [] },
+          unlockLevel: 4,
+          iconPath: 'icons/skills/warden/mend.png',
+        },
+        {
+          skillId: 'vanguard_cleaving_strike',
+          classId: 'vanguard',
+          displayName: 'Cleaving Strike',
+          kind: 'active',
+          resourceId: null,
+          resourceCost: 0,
+          cooldownSeconds: 0,
+          charges: 1,
+          chargeRechargeSeconds: 0,
+          castTimeSeconds: 0,
+          castableWhileMoving: false,
+          range: 0,
+          coefficients: { basePower: 1.5, scaling: [] },
+          unlockLevel: 1,
+          iconPath: 'icons/skills/vanguard/cleaving_strike.png',
+        },
+      ];
+      const mockCatalog = createPublishedCatalog('skill', 1, skillData);
+      ddbMock.on(GetCommand).resolves({ Item: mockCatalog });
+
+      const event = createMockEvent('GET', '/catalog/skill/v/1');
+      const result = await handler(event, {} as never, {} as never);
+
+      const response = result as { statusCode: number; body: string };
+      expect(response.statusCode).toBe(200);
+
+      const body = JSON.parse(response.body);
+      expect(body.data[0].effect).toBe('heal');
+      expect(body.data[1].effect).toBeUndefined();
+      expect(Object.prototype.hasOwnProperty.call(body.data[1], 'effect')).toBe(false);
+    });
   });
 
   describe('CombatConstants response shape', () => {

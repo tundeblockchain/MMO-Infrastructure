@@ -20,6 +20,9 @@ export type ResourceId =
 /** Skill activation types */
 export type SkillKind = 'active' | 'passive' | 'reaction';
 
+/** Combat outcome of a skill. Omitted values default to 'damage' (MMO-73). */
+export type SkillEffect = 'damage' | 'heal';
+
 /** Element types for damage/effects */
 export type ElementId =
   | 'physical'
