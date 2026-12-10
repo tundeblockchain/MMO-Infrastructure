@@ -362,6 +362,54 @@ describe('Seed Catalog V1 - Exact Spec Values', () => {
     });
   });
 
+  describe('Skill effect heal coverage (MMO-76)', () => {
+    const ALLOWED_EFFECTS = ['damage', 'heal'] as const;
+
+    /**
+     * ZoneServer SkillEffect.FromCatalog / IsHeal (MMO-66):
+     * use `effect` when present, otherwise `type === "heal"`.
+     * Omitted effect defaults to damage on the server.
+     */
+    function zoneServerTreatsAsHeal(skill: {
+      effect?: string;
+      type?: string;
+    }): boolean {
+      if (skill.effect !== undefined && skill.effect !== '') {
+        return skill.effect.toLowerCase() === 'heal';
+      }
+      return skill.type?.toLowerCase() === 'heal';
+    }
+
+    /** Seed skills have no `type`; "Healing Power" in the description marks heals. */
+    function descriptionMarksAsHeal(skill: { description: string }): boolean {
+      return /\bHealing Power\b/i.test(skill.description);
+    }
+
+    function isHealTypeSkill(skill: (typeof SKILLS_V1)[number] & { type?: string }): boolean {
+      if (zoneServerTreatsAsHeal(skill) || skill.type?.toLowerCase() === 'heal') {
+        return true;
+      }
+      if (descriptionMarksAsHeal(skill)) {
+        return true;
+      }
+      return skill.coefficients.scaling.some(s => s.stat === 'healingPower');
+    }
+
+    it('fails CI when a heal-type skill lacks effect heal', () => {
+      const missing = SKILLS_V1
+        .filter(s => isHealTypeSkill(s) && s.effect !== 'heal')
+        .map(s => s.skillId);
+      expect(missing).toEqual([]);
+    });
+
+    it('every set effect value is damage or heal', () => {
+      const invalid = SKILLS_V1
+        .filter(s => s.effect !== undefined && !(ALLOWED_EFFECTS as readonly string[]).includes(s.effect))
+        .map(s => `${s.skillId}:${s.effect}`);
+      expect(invalid).toEqual([]);
+    });
+  });
+
   describe('All 48 Skills - Timing/Stagger/PvP Match Spec', () => {
     it('should have exactly 48 skills', () => {
       expect(SKILLS_V1).toHaveLength(48);

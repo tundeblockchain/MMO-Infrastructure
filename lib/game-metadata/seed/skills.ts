@@ -986,6 +986,7 @@ const MACHINIST_SKILLS: SkillDefinition[] = [
     displayName: 'Repair Protocol',
     description: 'Player 0.60 Healing Power + 0.30 TEC; device 35% max durability. -15 Charge.',
     kind: 'active',
+    effect: 'heal',
     resourceId: 'charge',
     resourceCost: 15,
     resourceEffects: [
@@ -1191,6 +1192,7 @@ const WARDEN_SKILLS: SkillDefinition[] = [
     displayName: 'Sanctuary',
     description: '8s field; eight ticks totaling 2.40 Healing Power + 0.80 INT. -30 Radiance.',
     kind: 'active',
+    effect: 'heal',
     resourceId: 'radiance',
     resourceCost: 30,
     resourceEffects: [
@@ -1263,6 +1265,7 @@ const WARDEN_SKILLS: SkillDefinition[] = [
     displayName: 'Guardian Light',
     description: '10% target Max HP + 0.70 Healing Power; 8s. -25 Radiance; -15 Judgement.',
     kind: 'active',
+    effect: 'heal',
     resourceId: 'radiance',
     resourceCost: 25,
     resourceEffects: [
@@ -1332,6 +1335,7 @@ const WARDEN_SKILLS: SkillDefinition[] = [
     displayName: 'Divine Intervention',
     description: 'Cannot fall below 1 HP for 2s, then 2.50 Healing Power + 1.00 INT. Exhausted 90s. -40 Judgement.',
     kind: 'active',
+    effect: 'heal',
     resourceId: 'judgement',
     resourceCost: 40,
     resourceEffects: [
