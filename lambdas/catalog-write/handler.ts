@@ -107,10 +107,31 @@ const ITEM_LATEST_SK = 'LATEST';
  * - pointer present: `version = :expected` (the version we validated against)
  * Either condition failing cancels the transaction, so a concurrent publish
  * cannot skip the sticky wireId check.
+ *
+ * A TransactWrite cancellation maps to 409 only when a CancellationReasons
+ * entry is ConditionalCheckFailed or TransactionConflict. Any other
+ * cancellation reason surfaces as 5xx (MMO-88).
  */
 type ItemPublishLock =
   | { pointerExists: false; previousVersion: number | null }
   | { pointerExists: true; previousVersion: number };
+
+const VERSION_CONFLICT_CANCELLATION_CODES = new Set([
+  'ConditionalCheckFailed',
+  'TransactionConflict',
+]);
+
+function isVersionConflictCancellation(err: unknown): boolean {
+  if (err instanceof ConditionalCheckFailedException) {
+    return true;
+  }
+  if (!(err instanceof TransactionCanceledException)) {
+    return false;
+  }
+  return (err.CancellationReasons ?? []).some(
+    (reason) => !!reason.Code && VERSION_CONFLICT_CANCELLATION_CODES.has(reason.Code)
+  );
+}
 
 class PublishedCatalogUnreadableError extends Error {
   constructor(message: string) {
@@ -275,10 +296,7 @@ async function publishNewCatalogVersion(
       );
     }
   } catch (err) {
-    if (
-      err instanceof ConditionalCheckFailedException ||
-      err instanceof TransactionCanceledException
-    ) {
+    if (isVersionConflictCancellation(err)) {
       throw new VersionConflictError(catalogType, version);
     }
     throw err;
@@ -402,7 +420,8 @@ function requireReadableItemCatalogData(item: Record<string, unknown>): unknown 
  *
  * Seed / rows written before this pointer existed have no LATEST item; in that
  * case we ConsistentRead Query VERSION# on the same partition and treat the
- * next publish's pointer write as `attribute_not_exists`.
+ * next publish's pointer write as `attribute_not_exists`. The fallback query
+ * follows LastEvaluatedKey until the result is complete (MMO-88).
  */
 async function loadLatestPublishedItemCatalog(): Promise<{
   data: unknown | null;
@@ -441,20 +460,8 @@ async function loadLatestPublishedItemCatalog(): Promise<{
     return { data, lock: { pointerExists: true, previousVersion: version } };
   }
 
-  const result = await client.send(
-    new QueryCommand({
-      TableName: tableName,
-      KeyConditionExpression: 'PK = :pk AND begins_with(SK, :skPrefix)',
-      ExpressionAttributeValues: {
-        ':pk': catalogPk('item'),
-        ':skPrefix': 'VERSION#',
-      },
-      ScanIndexForward: false,
-      ConsistentRead: true,
-    })
-  );
-
-  const published = (result.Items ?? []).find((item) => item.status === 'published');
+  const items = await queryAllItemVersionsConsistent();
+  const published = items.find((item) => item.status === 'published');
   if (!published) {
     return { data: null, lock: { pointerExists: false, previousVersion: null } };
   }
@@ -462,8 +469,38 @@ async function loadLatestPublishedItemCatalog(): Promise<{
   if (typeof version !== 'number' || !Number.isInteger(version) || version < 1) {
     throw new PublishedCatalogUnreadableError('Published item catalog data is unreadable');
   }
-  const data = requireReadableItemCatalogData(published as Record<string, unknown>);
+  const data = requireReadableItemCatalogData(published);
   return { data, lock: { pointerExists: false, previousVersion: version } };
+}
+
+/**
+ * Consistent base-table VERSION# query for the item partition.
+ * Pages until LastEvaluatedKey is absent so a truncated first page cannot
+ * hide a published version from the sticky wireId check.
+ */
+async function queryAllItemVersionsConsistent(): Promise<Record<string, unknown>[]> {
+  const items: Record<string, unknown>[] = [];
+  let exclusiveStartKey: Record<string, unknown> | undefined;
+
+  do {
+    const result = await client.send(
+      new QueryCommand({
+        TableName: tableName,
+        KeyConditionExpression: 'PK = :pk AND begins_with(SK, :skPrefix)',
+        ExpressionAttributeValues: {
+          ':pk': catalogPk('item'),
+          ':skPrefix': 'VERSION#',
+        },
+        ScanIndexForward: false,
+        ConsistentRead: true,
+        ...(exclusiveStartKey ? { ExclusiveStartKey: exclusiveStartKey } : {}),
+      })
+    );
+    items.push(...((result.Items ?? []) as Record<string, unknown>[]));
+    exclusiveStartKey = result.LastEvaluatedKey as Record<string, unknown> | undefined;
+  } while (exclusiveStartKey);
+
+  return items;
 }
 
 type CatalogValidation =
