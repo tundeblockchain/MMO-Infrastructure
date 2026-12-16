@@ -16,16 +16,25 @@
  * - Body is a full replacement payload (adds and removals vs the previous version).
  *   Item catalogs are an exception: published id ↔ wireId pairs are sticky;
  *   omitting or remapping them is rejected with 400. Retiring items is not allowed.
+ *   The sticky check reads the latest published item version with ConsistentRead
+ *   on the base table (LATEST pointer, falling back to a VERSION# query) and
+ *   publishes the new version plus LATEST in one conditional transaction (MMO-87).
  * - Empty `data` arrays are rejected with 400
+ * - A published item row with missing or unparsable data returns 500, not 400
  */
 
 import { APIGatewayProxyHandlerV2 } from 'aws-lambda';
-import { DynamoDBClient, ConditionalCheckFailedException } from '@aws-sdk/client-dynamodb';
+import {
+  DynamoDBClient,
+  ConditionalCheckFailedException,
+  TransactionCanceledException,
+} from '@aws-sdk/client-dynamodb';
 import {
   DynamoDBDocumentClient,
   GetCommand,
   PutCommand,
   QueryCommand,
+  TransactWriteCommand,
 } from '@aws-sdk/lib-dynamodb';
 import {
   json,
@@ -82,6 +91,32 @@ function catalogPk(catalogType: string): string {
 
 function versionSk(version: number): string {
   return `VERSION#${version.toString().padStart(8, '0')}`;
+}
+
+/**
+ * Base-table pointer to the latest published item catalog version.
+ * Same PK as item versions (`CATALOG#item`) so a ConsistentRead Get is enough;
+ * SK is not `VERSION#…`, so version queries are unchanged.
+ */
+const ITEM_LATEST_SK = 'LATEST';
+
+/**
+ * Optimistic lock for item publishes. The LATEST pointer is written in the
+ * same transaction as the new version row:
+ * - pointer missing (first publish, or seed/legacy rows): `attribute_not_exists(PK)`
+ * - pointer present: `version = :expected` (the version we validated against)
+ * Either condition failing cancels the transaction, so a concurrent publish
+ * cannot skip the sticky wireId check.
+ */
+type ItemPublishLock =
+  | { pointerExists: false; previousVersion: number | null }
+  | { pointerExists: true; previousVersion: number };
+
+class PublishedCatalogUnreadableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'PublishedCatalogUnreadableError';
+  }
 }
 
 function gsi2Pk(status: 'published' | 'draft'): string {
@@ -198,12 +233,16 @@ async function getNextVersionNumber(catalogType: CatalogType): Promise<number> {
  * Publish a new catalog version.
  * Allocates the next version number and publishes immediately.
  * Uses conditional write to prevent race conditions.
+ *
+ * Item catalogs also update the LATEST pointer in the same transaction so
+ * the next sticky wireId check cannot miss a just-published version.
  */
 async function publishNewCatalogVersion(
   catalogType: CatalogType,
   data: unknown,
   createdBy: string,
-  releaseNotes?: string
+  releaseNotes?: string,
+  itemLock?: ItemPublishLock
 ): Promise<PublishedCatalogResponse> {
   const now = new Date().toISOString();
   const version = await getNextVersionNumber(catalogType);
@@ -224,15 +263,22 @@ async function publishNewCatalogVersion(
   };
 
   try {
-    await client.send(
-      new PutCommand({
-        TableName: tableName,
-        Item: catalogItem,
-        ConditionExpression: 'attribute_not_exists(PK) AND attribute_not_exists(SK)',
-      })
-    );
+    if (catalogType === 'item') {
+      await putItemCatalogVersion(catalogItem, version, now, itemLock);
+    } else {
+      await client.send(
+        new PutCommand({
+          TableName: tableName,
+          Item: catalogItem,
+          ConditionExpression: 'attribute_not_exists(PK) AND attribute_not_exists(SK)',
+        })
+      );
+    }
   } catch (err) {
-    if (err instanceof ConditionalCheckFailedException) {
+    if (
+      err instanceof ConditionalCheckFailedException ||
+      err instanceof TransactionCanceledException
+    ) {
       throw new VersionConflictError(catalogType, version);
     }
     throw err;
@@ -249,6 +295,54 @@ async function publishNewCatalogVersion(
   };
 }
 
+async function putItemCatalogVersion(
+  catalogItem: Record<string, unknown>,
+  version: number,
+  now: string,
+  itemLock?: ItemPublishLock
+): Promise<void> {
+  const lock = itemLock ?? { pointerExists: false, previousVersion: null };
+  const latestPut = lock.pointerExists
+    ? {
+        TableName: tableName,
+        Item: {
+          PK: catalogPk('item'),
+          SK: ITEM_LATEST_SK,
+          catalogType: 'item',
+          version,
+          updatedAt: now,
+        },
+        ConditionExpression: 'version = :expected',
+        ExpressionAttributeValues: { ':expected': lock.previousVersion },
+      }
+    : {
+        TableName: tableName,
+        Item: {
+          PK: catalogPk('item'),
+          SK: ITEM_LATEST_SK,
+          catalogType: 'item',
+          version,
+          updatedAt: now,
+        },
+        ConditionExpression: 'attribute_not_exists(PK)',
+      };
+
+  await client.send(
+    new TransactWriteCommand({
+      TransactItems: [
+        {
+          Put: {
+            TableName: tableName,
+            Item: catalogItem,
+            ConditionExpression: 'attribute_not_exists(PK) AND attribute_not_exists(SK)',
+          },
+        },
+        { Put: latestPut },
+      ],
+    })
+  );
+}
+
 class VersionConflictError extends Error {
   constructor(
     public catalogType: string,
@@ -261,9 +355,9 @@ class VersionConflictError extends Error {
 
 /**
  * Latest published catalog `data` for a type, or null if none exists.
- * Used to resolve cross-catalog ids (drop-table → item, monster → drop-table)
- * and to enforce sticky item id ↔ wireId pairs against the latest published
- * item catalog.
+ * Used to resolve cross-catalog ids (drop-table → item, monster → drop-table).
+ * Item wireId checks do not use this — they read the base table (see
+ * loadLatestPublishedItemCatalog).
  */
 async function getLatestPublishedCatalogData(
   catalogType: CatalogType
@@ -288,22 +382,110 @@ async function getLatestPublishedCatalogData(
   return result.Items[0].data ?? null;
 }
 
+function requireReadableItemCatalogData(item: Record<string, unknown>): unknown {
+  if (!Object.prototype.hasOwnProperty.call(item, 'data') || item.data === null || item.data === undefined) {
+    throw new PublishedCatalogUnreadableError('Published item catalog is missing data');
+  }
+  const structural = validateItemCatalog(item.data);
+  if (structural) {
+    throw new PublishedCatalogUnreadableError('Published item catalog data is unreadable');
+  }
+  return item.data;
+}
+
+/**
+ * Latest published item catalog for the sticky wireId check.
+ *
+ * Reads the LATEST pointer with ConsistentRead on the base table, then the
+ * version row (also ConsistentRead). GSI2 is not used — that index is
+ * eventually consistent and two publishes close together could skip the check.
+ *
+ * Seed / rows written before this pointer existed have no LATEST item; in that
+ * case we ConsistentRead Query VERSION# on the same partition and treat the
+ * next publish's pointer write as `attribute_not_exists`.
+ */
+async function loadLatestPublishedItemCatalog(): Promise<{
+  data: unknown | null;
+  lock: ItemPublishLock;
+}> {
+  const pointer = await client.send(
+    new GetCommand({
+      TableName: tableName,
+      Key: {
+        PK: catalogPk('item'),
+        SK: ITEM_LATEST_SK,
+      },
+      ConsistentRead: true,
+    })
+  );
+
+  if (pointer?.Item) {
+    const version = pointer.Item.version as unknown;
+    if (typeof version !== 'number' || !Number.isInteger(version) || version < 1) {
+      throw new PublishedCatalogUnreadableError('Published item catalog data is unreadable');
+    }
+    const row = await client.send(
+      new GetCommand({
+        TableName: tableName,
+        Key: {
+          PK: catalogPk('item'),
+          SK: versionSk(version),
+        },
+        ConsistentRead: true,
+      })
+    );
+    if (!row?.Item) {
+      throw new PublishedCatalogUnreadableError('Published item catalog is missing data');
+    }
+    const data = requireReadableItemCatalogData(row.Item as Record<string, unknown>);
+    return { data, lock: { pointerExists: true, previousVersion: version } };
+  }
+
+  const result = await client.send(
+    new QueryCommand({
+      TableName: tableName,
+      KeyConditionExpression: 'PK = :pk AND begins_with(SK, :skPrefix)',
+      ExpressionAttributeValues: {
+        ':pk': catalogPk('item'),
+        ':skPrefix': 'VERSION#',
+      },
+      ScanIndexForward: false,
+      ConsistentRead: true,
+    })
+  );
+
+  const published = (result.Items ?? []).find((item) => item.status === 'published');
+  if (!published) {
+    return { data: null, lock: { pointerExists: false, previousVersion: null } };
+  }
+  const version = published.version as unknown;
+  if (typeof version !== 'number' || !Number.isInteger(version) || version < 1) {
+    throw new PublishedCatalogUnreadableError('Published item catalog data is unreadable');
+  }
+  const data = requireReadableItemCatalogData(published as Record<string, unknown>);
+  return { data, lock: { pointerExists: false, previousVersion: version } };
+}
+
+type CatalogValidation =
+  | { ok: false; message: string }
+  | { ok: true; itemLock?: ItemPublishLock };
+
 /**
  * Validate catalog data has basic structure (and loot cross-catalog refs).
- * Returns error message if invalid, null if valid.
+ * Returns an error message if invalid.
  */
 async function validateCatalogData(
   catalogType: CatalogType,
   data: unknown
-): Promise<string | null> {
+): Promise<CatalogValidation> {
   if (data === null || data === undefined) {
-    return 'Catalog data is required';
+    return { ok: false, message: 'Catalog data is required' };
   }
 
   switch (catalogType) {
     case 'combat-constants':
       if (typeof data !== 'object' || Array.isArray(data)) {
-        return 'combat-constants data must be an object';
+        return { ok: false, message: 'combat-constants data must be an object' };
       }
       break;
 
@@ -313,58 +495,80 @@ async function validateCatalogData(
     case 'element':
     case 'resonance':
       if (!Array.isArray(data)) {
-        return `${catalogType} data must be an array`;
+        return { ok: false, message: `${catalogType} data must be an array` };
       }
       if (data.length === 0) {
-        return `${catalogType} data must not be an empty array`;
+        return { ok: false, message: `${catalogType} data must not be an empty array` };
       }
       if (catalogType === 'skill') {
-        return validateSkillEffects(data);
+        const skillError = validateSkillEffects(data);
+        if (skillError) {
+          return { ok: false, message: skillError };
+        }
       }
       break;
 
     case 'item': {
       const structural = validateItemCatalog(data);
       if (structural) {
-        return structural;
+        return { ok: false, message: structural };
       }
-      const previous = await getLatestPublishedCatalogData('item');
-      if (previous === null) {
-        return null;
+      const previous = await loadLatestPublishedItemCatalog();
+      if (previous.data !== null) {
+        const stability = validateItemWireIdStability(previous.data, data);
+        if (stability) {
+          return { ok: false, message: stability };
+        }
       }
-      return validateItemWireIdStability(previous, data);
+      return { ok: true, itemLock: previous.lock };
     }
 
     case 'drop-table': {
       if (!Array.isArray(data)) {
-        return 'drop-table data must be an array';
+        return { ok: false, message: 'drop-table data must be an array' };
       }
       if (data.length === 0) {
-        return 'drop-table data must not be an empty array';
+        return { ok: false, message: 'drop-table data must not be an empty array' };
       }
       const itemData = await getLatestPublishedCatalogData('item');
       if (itemData === null) {
-        return 'Cannot validate drop-table itemId references because no published item catalog exists';
+        return {
+          ok: false,
+          message:
+            'Cannot validate drop-table itemId references because no published item catalog exists',
+        };
       }
-      return validateDropTableCatalog(data, collectItemIds(itemData));
+      const dropError = validateDropTableCatalog(data, collectItemIds(itemData));
+      if (dropError) {
+        return { ok: false, message: dropError };
+      }
+      break;
     }
 
     case 'monster': {
       if (!Array.isArray(data)) {
-        return 'monster data must be an array';
+        return { ok: false, message: 'monster data must be an array' };
       }
       if (data.length === 0) {
-        return 'monster data must not be an empty array';
+        return { ok: false, message: 'monster data must not be an empty array' };
       }
       const dropTableData = await getLatestPublishedCatalogData('drop-table');
       if (dropTableData === null) {
-        return 'Cannot validate monster dropTableId references because no published drop-table catalog exists';
+        return {
+          ok: false,
+          message:
+            'Cannot validate monster dropTableId references because no published drop-table catalog exists',
+        };
       }
-      return validateMonsterCatalog(data, collectDropTableIds(dropTableData));
+      const monsterError = validateMonsterCatalog(data, collectDropTableIds(dropTableData));
+      if (monsterError) {
+        return { ok: false, message: monsterError };
+      }
+      break;
     }
   }
 
-  return null;
+  return { ok: true };
 }
 
 /**
@@ -414,9 +618,9 @@ export const handler: APIGatewayProxyHandlerV2 = async (event) => {
         return badRequest('Request body must be valid JSON');
       }
 
-      const validationError = await validateCatalogData(catalogType, body.data);
-      if (validationError) {
-        return badRequest(validationError);
+      const validation = await validateCatalogData(catalogType, body.data);
+      if (!validation.ok) {
+        return badRequest(validation.message);
       }
 
       try {
@@ -424,7 +628,8 @@ export const handler: APIGatewayProxyHandlerV2 = async (event) => {
           catalogType,
           body.data,
           auth.accountId,
-          body.releaseNotes
+          body.releaseNotes,
+          validation.itemLock
         );
         return json(201, result);
       } catch (err) {
