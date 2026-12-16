@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: MMO Character API
-  version: 0.7.0
+  version: 0.8.0
   description: |
     MMO backend API for character management, authentication, and game metadata catalogs.
     
@@ -50,6 +50,9 @@ info:
     - **status**: Buff/debuff/DoT/HoT effects (StatusDefinition[])
     - **element**: 8 damage types with strengths/weaknesses (ElementDefinition[])
     - **resonance**: 6 class synergy mechanics (ResonanceDefinition[])
+    - **item**: Stackable items with rarity and stackSize (ItemDefinition[])
+    - **monster**: Monsters with dropTableId, xpReward, moneyReward (MonsterDefinition[])
+    - **drop-table**: Loot rolls with itemId, chance, min/max quantity (DropTableDefinition[])
     - **combat-constants**: Global combat math constants (CombatConstantsData object)
     
     **Data Conventions:**
@@ -626,6 +629,18 @@ paths:
                     version: 1
                     status: published
                     publishedAt: "2024-06-01T00:00:00.000Z"
+                  - catalogType: item
+                    version: 1
+                    status: published
+                    publishedAt: "2024-06-01T00:00:00.000Z"
+                  - catalogType: monster
+                    version: 1
+                    status: published
+                    publishedAt: "2024-06-01T00:00:00.000Z"
+                  - catalogType: drop-table
+                    version: 1
+                    status: published
+                    publishedAt: "2024-06-01T00:00:00.000Z"
 
   /catalog/versions/latest:
     get:
@@ -661,6 +676,9 @@ paths:
                   status: 1
                   element: 1
                   resonance: 1
+                  item: 1
+                  monster: 1
+                  drop-table: 1
                 timestamp: "2024-06-15T10:30:00.000Z"
 
   /catalog/{catalogType}/v/{version}:
@@ -681,6 +699,9 @@ paths:
         - **status**: Array of StatusDefinition objects (buff/debuff/dot/hot/control)
         - **element**: Array of ElementDefinition objects with strongAgainst/weakAgainst
         - **resonance**: Array of ResonanceDefinition objects with partyBonus
+        - **item**: Array of ItemDefinition objects (id, name, iconRef, stackSize, rarity)
+        - **monster**: Array of MonsterDefinition objects (id, name, dropTableId, xpReward, moneyReward)
+        - **drop-table**: Array of DropTableDefinition objects (id, entries of itemId/chance/minQuantity/maxQuantity)
         - **combat-constants**: Single CombatConstantsData object with nested powerScaling, critical, defense, etc.
         
         **Immutability:**
@@ -934,6 +955,60 @@ paths:
                             bonusPercent: 0.06
                           - stat: movementSpeed
                             bonusPercent: 0.05
+                itemData:
+                  summary: Item catalog
+                  value:
+                    catalogType: item
+                    version: 1
+                    status: published
+                    createdAt: "2024-06-15T10:30:00.000Z"
+                    publishedAt: "2024-06-15T10:30:00.000Z"
+                    createdBy: firebase-uid-abc123
+                    releaseNotes: Initial item definitions
+                    data:
+                      - id: iron_shard
+                        name: Iron Shard
+                        iconRef: icons/items/iron_shard.png
+                        stackSize: 99
+                        rarity: common
+                      - id: aether_crystal
+                        name: Aether Crystal
+                        iconRef: icons/items/aether_crystal.png
+                        stackSize: 20
+                        rarity: rare
+                monsterData:
+                  summary: Monster catalog
+                  value:
+                    catalogType: monster
+                    version: 1
+                    status: published
+                    createdAt: "2024-06-15T10:30:00.000Z"
+                    publishedAt: "2024-06-15T10:30:00.000Z"
+                    createdBy: firebase-uid-abc123
+                    releaseNotes: Initial monster definitions
+                    data:
+                      - id: rustback_beetle
+                        name: Rustback Beetle
+                        dropTableId: rustback_drops
+                        xpReward: 25
+                        moneyReward: 5
+                dropTableData:
+                  summary: Drop-table catalog
+                  value:
+                    catalogType: drop-table
+                    version: 1
+                    status: published
+                    createdAt: "2024-06-15T10:30:00.000Z"
+                    publishedAt: "2024-06-15T10:30:00.000Z"
+                    createdBy: firebase-uid-abc123
+                    releaseNotes: Initial drop tables
+                    data:
+                      - id: rustback_drops
+                        entries:
+                          - itemId: iron_shard
+                            chance: 0.8
+                            minQuantity: 1
+                            maxQuantity: 3
         '400':
           description: Invalid catalog type or version number
           content:
@@ -944,7 +1019,7 @@ paths:
                 invalidType:
                   summary: Invalid catalog type
                   value:
-                    error: "Invalid catalog type: weapons. Valid types: combat-constants, class, skill, status, element, resonance"
+                    error: "Invalid catalog type: weapons. Valid types: combat-constants, class, skill, status, element, resonance, item, monster, drop-table"
                 invalidVersion:
                   summary: Invalid version
                   value:
@@ -1259,6 +1334,51 @@ paths:
                         - { stat: spellPower, bonusPercent: 0.10 }
                         - { stat: resourcePool, bonusPercent: 0.05 }
                   releaseNotes: 6 resonance types for class synergies
+              itemData:
+                summary: Publish item definitions (array of ItemDefinition)
+                value:
+                  data:
+                    - id: iron_shard
+                      name: Iron Shard
+                      iconRef: icons/items/iron_shard.png
+                      stackSize: 99
+                      rarity: common
+                    - id: copper_coil
+                      name: Copper Coil
+                      iconRef: icons/items/copper_coil.png
+                      stackSize: 50
+                      rarity: uncommon
+                  releaseNotes: Initial item catalog
+              dropTableData:
+                summary: Publish drop tables (array of DropTableDefinition)
+                description: |
+                  itemId must exist in the latest published item catalog.
+                value:
+                  data:
+                    - id: rustback_drops
+                      entries:
+                        - itemId: iron_shard
+                          chance: 0.8
+                          minQuantity: 1
+                          maxQuantity: 3
+                        - itemId: copper_coil
+                          chance: 0.15
+                          minQuantity: 1
+                          maxQuantity: 1
+                  releaseNotes: Initial drop tables
+              monsterData:
+                summary: Publish monsters (array of MonsterDefinition)
+                description: |
+                  dropTableId must exist in the latest published drop-table catalog.
+                  xpReward / moneyReward override combat-constants defaultMonsterXp / defaultMonsterMoney.
+                value:
+                  data:
+                    - id: rustback_beetle
+                      name: Rustback Beetle
+                      dropTableId: rustback_drops
+                      xpReward: 25
+                      moneyReward: 5
+                  releaseNotes: Initial monster catalog
       responses:
         '201':
           description: Catalog version published
@@ -1284,7 +1404,7 @@ paths:
                 invalidType:
                   summary: Invalid catalog type
                   value:
-                    error: "Invalid catalog type: weapons. Valid types: combat-constants, class, skill, status, element, resonance"
+                    error: "Invalid catalog type: weapons. Valid types: combat-constants, class, skill, status, element, resonance, item, monster, drop-table"
                 invalidJson:
                   summary: Invalid JSON body
                   value:
@@ -1363,6 +1483,9 @@ components:
         - status
         - element
         - resonance
+        - item
+        - monster
+        - drop-table
       description: |
         Type of game metadata catalog:
         - **combat-constants**: Global damage formulas and scaling factors (object)
@@ -1371,6 +1494,9 @@ components:
         - **status**: Buff/debuff effect definitions (array)
         - **element**: Elemental damage types (array)
         - **resonance**: Class synergy mechanics (array)
+        - **item**: Stackable item definitions (array)
+        - **monster**: Monster definitions with drop-table refs (array)
+        - **drop-table**: Loot tables with itemId rolls (array)
 
     CatalogVersionSummary:
       type: object
@@ -1469,6 +1595,15 @@ components:
             - type: array
               items:
                 $ref: '#/components/schemas/ResonanceDefinition'
+            - type: array
+              items:
+                $ref: '#/components/schemas/ItemDefinition'
+            - type: array
+              items:
+                $ref: '#/components/schemas/MonsterDefinition'
+            - type: array
+              items:
+                $ref: '#/components/schemas/DropTableDefinition'
           description: |
             Catalog data. Structure depends on catalogType:
             - **combat-constants**: CombatConstantsData object
@@ -1477,6 +1612,9 @@ components:
             - **status**: Array of StatusDefinition
             - **element**: Array of ElementDefinition
             - **resonance**: Array of ResonanceDefinition
+            - **item**: Array of ItemDefinition
+            - **monster**: Array of MonsterDefinition
+            - **drop-table**: Array of DropTableDefinition
 
     PublishCatalogRequest:
       type: object
@@ -1514,6 +1652,21 @@ components:
               items:
                 $ref: '#/components/schemas/ResonanceDefinition'
               description: Array of ResonanceDefinition for resonance catalog
+            - type: array
+              minItems: 1
+              items:
+                $ref: '#/components/schemas/ItemDefinition'
+              description: Array of ItemDefinition for item catalog
+            - type: array
+              minItems: 1
+              items:
+                $ref: '#/components/schemas/MonsterDefinition'
+              description: Array of MonsterDefinition for monster catalog
+            - type: array
+              minItems: 1
+              items:
+                $ref: '#/components/schemas/DropTableDefinition'
+              description: Array of DropTableDefinition for drop-table catalog
           description: |
             Catalog data payload. Structure depends on catalogType:
             - **combat-constants**: CombatConstantsData object with nested powerScaling, critical, etc.
@@ -1522,6 +1675,10 @@ components:
             - **status**: Array of StatusDefinition
             - **element**: Array of ElementDefinition with strongAgainst/weakAgainst
             - **resonance**: Array of ResonanceDefinition with partyBonus
+            - **item**: Array of ItemDefinition
+            - **monster**: Array of MonsterDefinition
+            - **drop-table**: Array of DropTableDefinition. itemId refs are validated against the latest published item catalog.
+              monster dropTableId refs are validated against the latest published drop-table catalog.
         releaseNotes:
           type: string
           description: Optional description of changes in this version
@@ -1597,12 +1754,21 @@ components:
           type: number
         z:
           type: number
+        inventory:
+          type: array
+          description: |
+            Optional on PUT. When present, itemId must be a non-empty string,
+            quantity a positive integer, and entry count at most 256.
+          maxItems: 256
+          items:
+            $ref: '#/components/schemas/InventoryEntry'
 
     CharacterRecord:
       type: object
       required:
         - accountId
         - characterId
+        - inventory
       properties:
         accountId:
           type: string
@@ -1633,6 +1799,14 @@ components:
           type: number
         z:
           type: number
+        inventory:
+          type: array
+          description: |
+            Item stacks. GET always returns an array; a stored record with no
+            inventory field is returned as an empty array.
+          maxItems: 256
+          items:
+            $ref: '#/components/schemas/InventoryEntry'
 
     AuthSessionRequest:
       type: object
@@ -1744,9 +1918,26 @@ components:
       minLength: 1
       pattern: '^[a-z][a-z0-9_]*$'
       description: |
-        Stable catalog entity identifier (class, skill, status, element, resonance).
-        Not a closed enum — mmo-admin may publish new ids.
+        Stable catalog entity identifier (class, skill, status, element, resonance,
+        item, monster, drop-table). Not a closed enum — mmo-admin may publish new ids.
       example: vanguard
+
+    InventoryEntry:
+      type: object
+      required:
+        - itemId
+        - quantity
+      properties:
+        itemId:
+          type: string
+          minLength: 1
+          description: Item catalog id
+          example: iron_shard
+        quantity:
+          type: integer
+          minimum: 1
+          description: Stack quantity (positive integer)
+          example: 3
 
     ResourceId:
       type: string
@@ -2390,6 +2581,131 @@ components:
           example:
             - { stat: hp, bonusPercent: 0.10 }
             - { stat: armor, bonusPercent: 0.08 }
+
+    ItemRarity:
+      type: string
+      enum:
+        - common
+        - uncommon
+        - rare
+        - epic
+        - legendary
+      description: Item rarity. Original names only (not copied from other games).
+      example: common
+
+    ItemDefinition:
+      type: object
+      description: Stackable item definition used by inventory and drop tables
+      required:
+        - id
+        - name
+        - iconRef
+        - stackSize
+        - rarity
+      properties:
+        id:
+          $ref: '#/components/schemas/CatalogEntityId'
+          description: Unique item identifier
+        name:
+          type: string
+          minLength: 1
+          description: Display name
+          example: Iron Shard
+        iconRef:
+          type: string
+          minLength: 1
+          description: Icon asset reference
+          example: icons/items/iron_shard.png
+        stackSize:
+          type: integer
+          minimum: 1
+          description: Maximum quantity per inventory stack
+          example: 99
+        rarity:
+          $ref: '#/components/schemas/ItemRarity'
+
+    DropTableEntry:
+      type: object
+      description: One loot roll on a drop table
+      required:
+        - itemId
+        - chance
+        - minQuantity
+        - maxQuantity
+      properties:
+        itemId:
+          $ref: '#/components/schemas/CatalogEntityId'
+          description: Must exist in the latest published item catalog at publish time
+          example: iron_shard
+        chance:
+          type: number
+          minimum: 0
+          maximum: 1
+          description: Drop chance as a decimal in [0, 1]
+          example: 0.8
+        minQuantity:
+          type: integer
+          minimum: 1
+          description: Minimum quantity on a successful roll
+          example: 1
+        maxQuantity:
+          type: integer
+          minimum: 1
+          description: Maximum quantity on a successful roll (must be >= minQuantity)
+          example: 3
+
+    DropTableDefinition:
+      type: object
+      description: Named drop table of item rolls
+      required:
+        - id
+        - entries
+      properties:
+        id:
+          $ref: '#/components/schemas/CatalogEntityId'
+          description: Unique drop-table identifier
+          example: rustback_drops
+        entries:
+          type: array
+          items:
+            $ref: '#/components/schemas/DropTableEntry'
+
+    MonsterDefinition:
+      type: object
+      description: |
+        Monster definition. dropTableId must exist in the latest published
+        drop-table catalog at publish time. xpReward and moneyReward are
+        per-monster overrides of combat-constants additionalConstants
+        defaultMonsterXp / defaultMonsterMoney (those constants are not removed).
+      required:
+        - id
+        - name
+        - dropTableId
+        - xpReward
+        - moneyReward
+      properties:
+        id:
+          $ref: '#/components/schemas/CatalogEntityId'
+          description: Unique monster identifier
+        name:
+          type: string
+          minLength: 1
+          description: Display name
+          example: Rustback Beetle
+        dropTableId:
+          $ref: '#/components/schemas/CatalogEntityId'
+          description: Drop-table catalog id
+          example: rustback_drops
+        xpReward:
+          type: integer
+          minimum: 0
+          description: XP granted on kill (overrides defaultMonsterXp)
+          example: 25
+        moneyReward:
+          type: integer
+          minimum: 0
+          description: Money granted on kill (overrides defaultMonsterMoney)
+          example: 5
 
     # =========================================================================
     # Combat Constants Schema - MMO-10 / MMO-11

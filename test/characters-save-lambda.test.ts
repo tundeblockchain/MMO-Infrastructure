@@ -35,7 +35,11 @@ import {
   resetInternalSaveApiKeyCache,
 } from '../lambdas/characters-save/handler';
 import { timingSafeEqualString } from '../lambdas/shared/http';
-import { DEFAULT_CHARACTER_STATS } from '../lambdas/shared/models';
+import {
+  DEFAULT_CHARACTER_STATS,
+  MAX_INVENTORY_ENTRIES,
+  normalizeInventory,
+} from '../lambdas/shared/models';
 
 const ddbMock = mockClient(DynamoDBDocumentClient);
 const secretsMock = mockClient(SecretsManagerClient);
@@ -674,5 +678,136 @@ describe('MMO-57 characters-save ownership', () => {
         original
       );
     });
+  });
+});
+
+describe('Character inventory (MMO-83)', () => {
+  beforeAll(() => {
+    process.env.TABLE_NAME = TABLE_NAME;
+    process.env.INTERNAL_SAVE_API_SECRET_ARN = TEST_SECRET_ID;
+  });
+
+  beforeEach(() => {
+    ddbMock.reset();
+    secretsMock.reset();
+    resetInternalSaveApiKeyCache();
+    jest.clearAllMocks();
+    mockVerifyFirebaseIdToken.mockReset();
+    mockVerifyGameSessionToken.mockReset();
+    process.env.INTERNAL_SAVE_API_SECRET_ARN = TEST_SECRET_ID;
+    mockInternalSaveSecret();
+    mockVerifyGameSessionToken.mockRejectedValue(new Error('not a game jwt'));
+    mockVerifyFirebaseIdToken.mockRejectedValue(new Error('not a firebase token'));
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('normalizeInventory turns a missing field into an empty array', () => {
+    expect(normalizeInventory(undefined)).toEqual([]);
+    expect(normalizeInventory(null)).toEqual([]);
+  });
+
+  it('loads an old CharacterRecord with no inventory as an empty array', async () => {
+    const stored: Record<string, unknown> = { ...characterItem(OWNER_UID, { hp: 80 }) };
+    delete stored.inventory;
+    expect(stored.inventory).toBeUndefined();
+    installInMemoryStore([stored]);
+
+    const result = await handler(
+      createMockEvent('GET', {
+        headers: { 'x-internal-api-key': INTERNAL_KEY },
+        query: { accountId: OWNER_UID },
+      }),
+      {} as never,
+      {} as never
+    );
+
+    const response = parseResponse(result);
+    expect(response.statusCode).toBe(200);
+    expect((response.body.character as { inventory: unknown }).inventory).toEqual([]);
+  });
+
+  it('round-trips inventory on PUT then GET', async () => {
+    const original = characterItem(OWNER_UID, { hp: 80 });
+    const store = installInMemoryStore([original]);
+    const inventory = [
+      { itemId: 'iron_shard', quantity: 4 },
+      { itemId: 'aether_crystal', quantity: 1 },
+    ];
+
+    const putResult = await handler(
+      createMockEvent('PUT', {
+        headers: { 'x-internal-api-key': INTERNAL_KEY },
+        body: {
+          accountId: OWNER_UID,
+          hp: 80,
+          inventory,
+        },
+      }),
+      {} as never,
+      {} as never
+    );
+    const putResponse = parseResponse(putResult);
+    expect(putResponse.statusCode).toBe(200);
+    expect((putResponse.body.character as { inventory: unknown }).inventory).toEqual(inventory);
+
+    const stored = store.get(storeKey(`ACCOUNT#${OWNER_UID}`, `CHAR#${CHARACTER_ID}`));
+    expect(stored?.inventory).toEqual(inventory);
+
+    const getResult = await handler(
+      createMockEvent('GET', {
+        headers: { 'x-internal-api-key': INTERNAL_KEY },
+        query: { accountId: OWNER_UID },
+      }),
+      {} as never,
+      {} as never
+    );
+    const getResponse = parseResponse(getResult);
+    expect(getResponse.statusCode).toBe(200);
+    expect((getResponse.body.character as { inventory: unknown }).inventory).toEqual(inventory);
+  });
+
+  it('rejects empty itemId, non-positive quantity, and oversized inventory', async () => {
+    installInMemoryStore([characterItem(OWNER_UID)]);
+
+    const emptyId = await handler(
+      createMockEvent('PUT', {
+        headers: { 'x-internal-api-key': INTERNAL_KEY },
+        body: { accountId: OWNER_UID, inventory: [{ itemId: '', quantity: 1 }] },
+      }),
+      {} as never,
+      {} as never
+    );
+    expect(parseResponse(emptyId).statusCode).toBe(400);
+    expect(parseResponse(emptyId).body.error).toContain('itemId');
+
+    const badQty = await handler(
+      createMockEvent('PUT', {
+        headers: { 'x-internal-api-key': INTERNAL_KEY },
+        body: { accountId: OWNER_UID, inventory: [{ itemId: 'iron_shard', quantity: 0 }] },
+      }),
+      {} as never,
+      {} as never
+    );
+    expect(parseResponse(badQty).statusCode).toBe(400);
+    expect(parseResponse(badQty).body.error).toContain('quantity');
+
+    const tooMany = Array.from({ length: MAX_INVENTORY_ENTRIES + 1 }, (_, i) => ({
+      itemId: `item_${i}`,
+      quantity: 1,
+    }));
+    const oversized = await handler(
+      createMockEvent('PUT', {
+        headers: { 'x-internal-api-key': INTERNAL_KEY },
+        body: { accountId: OWNER_UID, inventory: tooMany },
+      }),
+      {} as never,
+      {} as never
+    );
+    expect(parseResponse(oversized).statusCode).toBe(400);
+    expect(parseResponse(oversized).body.error).toContain(String(MAX_INVENTORY_ENTRIES));
   });
 });

@@ -10,4 +10,7 @@ export { SKILLS_V1, SKILL_SPEC_VALUES } from './skills';
 export { STATUSES_V1 } from './statuses';
 export { ELEMENTS_V1 } from './elements';
 export { RESONANCES_V1 } from './resonances';
+export { ITEMS_V1 } from './items';
+export { MONSTERS_V1 } from './monsters';
+export { DROP_TABLES_V1 } from './drop-tables';
 export { seedCatalogV1, SeedOptions, SeedResult } from './seed-helper';

@@ -470,7 +470,7 @@ describe('Catalog Write Lambda Handler', () => {
     });
 
     it('should validate all array-based catalog types', async () => {
-      const arrayTypes = ['skill', 'status', 'element', 'resonance'];
+      const arrayTypes = ['skill', 'status', 'element', 'resonance', 'item', 'monster', 'drop-table'];
 
       for (const catalogType of arrayTypes) {
         const event = createMockEvent('POST', `/catalog/${catalogType}/versions`, {
@@ -616,7 +616,48 @@ describe('All Catalog Types Support', () => {
     'status',
     'element',
     'resonance',
+    'item',
+    'monster',
+    'drop-table',
   ];
+
+  function sampleCatalogData(catalogType: string): unknown {
+    switch (catalogType) {
+      case 'combat-constants':
+        return { powerScaling: {} };
+      case 'item':
+        return [
+          {
+            id: 'iron_shard',
+            name: 'Iron Shard',
+            iconRef: 'icons/items/iron_shard.png',
+            stackSize: 99,
+            rarity: 'common',
+          },
+        ];
+      case 'drop-table':
+        return [
+          {
+            id: 'rustback_drops',
+            entries: [
+              { itemId: 'iron_shard', chance: 0.8, minQuantity: 1, maxQuantity: 3 },
+            ],
+          },
+        ];
+      case 'monster':
+        return [
+          {
+            id: 'rustback_beetle',
+            name: 'Rustback Beetle',
+            dropTableId: 'rustback_drops',
+            xpReward: 25,
+            moneyReward: 5,
+          },
+        ];
+      default:
+        return [{ id: 'test' }];
+    }
+  }
 
   beforeAll(() => {
     process.env.TABLE_NAME = 'test-table';
@@ -630,13 +671,28 @@ describe('All Catalog Types Support', () => {
 
     mockVerifyFirebaseIdToken.mockResolvedValue(decodedToken());
 
-    ddbMock.on(QueryCommand).resolves({ Items: [] });
+    ddbMock.on(QueryCommand).callsFake((input) => {
+      if (input.IndexName === 'GSI2') {
+        const prefix = input.ExpressionAttributeValues?.[':prefix'] as string;
+        if (prefix?.startsWith('item#')) {
+          return {
+            Items: [{ data: [{ id: 'iron_shard' }], version: 1 }],
+          };
+        }
+        if (prefix?.startsWith('drop-table#')) {
+          return {
+            Items: [{ data: [{ id: 'rustback_drops' }], version: 1 }],
+          };
+        }
+        return { Items: [] };
+      }
+      return { Items: [] };
+    });
     ddbMock.on(PutCommand).resolves({});
   });
 
   it.each(ALL_CATALOG_TYPES)('should accept valid %s catalog', async (catalogType) => {
-    const data =
-      catalogType === 'combat-constants' ? { powerScaling: {} } : [{ id: 'test' }];
+    const data = sampleCatalogData(catalogType);
 
     const event = createMockEvent('POST', `/catalog/${catalogType}/versions`, {
       authorization: VALID_TOKEN,
@@ -1426,5 +1482,142 @@ describe('Full replacement add/remove payloads (MMO-25)', () => {
 
     expect(response.statusCode).toBe(400);
     expect(JSON.parse(response.body).error).toContain('empty array');
+  });
+});
+
+describe('Loot catalogs (MMO-83)', () => {
+  beforeAll(() => {
+    process.env.TABLE_NAME = 'test-table';
+    process.env.USERS_TABLE_NAME = USERS_TABLE_NAME;
+  });
+
+  beforeEach(() => {
+    ddbMock.reset();
+    jest.clearAllMocks();
+    mockAdminUser();
+    mockVerifyFirebaseIdToken.mockResolvedValue(decodedToken());
+    ddbMock.on(PutCommand).resolves({});
+  });
+
+  function mockVersionAndLatest(latestData: unknown) {
+    ddbMock.on(QueryCommand).callsFake((input) => {
+      if (input.IndexName === 'GSI2') {
+        return { Items: [{ data: latestData, version: 1 }] };
+      }
+      return { Items: [] };
+    });
+  }
+
+  it('publishes an item catalog', async () => {
+    ddbMock.on(QueryCommand).resolves({ Items: [] });
+    const event = createMockEvent('POST', '/catalog/item/versions', {
+      authorization: VALID_TOKEN,
+      body: {
+        data: [
+          {
+            id: 'iron_shard',
+            name: 'Iron Shard',
+            iconRef: 'icons/items/iron_shard.png',
+            stackSize: 99,
+            rarity: 'common',
+          },
+        ],
+      },
+    });
+    const result = await handler(event, {} as never, {} as never);
+    const response = result as { statusCode: number; body: string };
+    expect(response.statusCode).toBe(201);
+    expect(JSON.parse(response.body).catalogType).toBe('item');
+  });
+
+  it('rejects a drop-table entry with an unknown item id', async () => {
+    mockVersionAndLatest([{ id: 'iron_shard' }]);
+    const event = createMockEvent('POST', '/catalog/drop-table/versions', {
+      authorization: VALID_TOKEN,
+      body: {
+        data: [
+          {
+            id: 'bad_table',
+            entries: [
+              { itemId: 'ghost_shard', chance: 0.5, minQuantity: 1, maxQuantity: 1 },
+            ],
+          },
+        ],
+      },
+    });
+    const result = await handler(event, {} as never, {} as never);
+    const response = result as { statusCode: number; body: string };
+    expect(response.statusCode).toBe(400);
+    expect(JSON.parse(response.body).error).toContain('ghost_shard');
+    expect(JSON.parse(response.body).error).toContain('latest published item catalog');
+  });
+
+  it('rejects drop-table publish when no item catalog exists', async () => {
+    ddbMock.on(QueryCommand).callsFake((input) => {
+      if (input.IndexName === 'GSI2') {
+        return { Items: [] };
+      }
+      return { Items: [] };
+    });
+    const event = createMockEvent('POST', '/catalog/drop-table/versions', {
+      authorization: VALID_TOKEN,
+      body: {
+        data: [
+          {
+            id: 'rustback_drops',
+            entries: [
+              { itemId: 'iron_shard', chance: 0.8, minQuantity: 1, maxQuantity: 3 },
+            ],
+          },
+        ],
+      },
+    });
+    const result = await handler(event, {} as never, {} as never);
+    const response = result as { statusCode: number; body: string };
+    expect(response.statusCode).toBe(400);
+    expect(JSON.parse(response.body).error).toContain('no published item catalog');
+  });
+
+  it('publishes a drop-table when item ids exist in the latest item catalog', async () => {
+    mockVersionAndLatest([{ id: 'iron_shard' }, { id: 'copper_coil' }]);
+    const event = createMockEvent('POST', '/catalog/drop-table/versions', {
+      authorization: VALID_TOKEN,
+      body: {
+        data: [
+          {
+            id: 'rustback_drops',
+            entries: [
+              { itemId: 'iron_shard', chance: 0.8, minQuantity: 1, maxQuantity: 3 },
+            ],
+          },
+        ],
+      },
+    });
+    const result = await handler(event, {} as never, {} as never);
+    const response = result as { statusCode: number; body: string };
+    expect(response.statusCode).toBe(201);
+  });
+
+  it('rejects a monster with an unknown dropTableId', async () => {
+    mockVersionAndLatest([{ id: 'rustback_drops' }]);
+    const event = createMockEvent('POST', '/catalog/monster/versions', {
+      authorization: VALID_TOKEN,
+      body: {
+        data: [
+          {
+            id: 'lost_spawn',
+            name: 'Lost Spawn',
+            dropTableId: 'missing_table',
+            xpReward: 25,
+            moneyReward: 5,
+          },
+        ],
+      },
+    });
+    const result = await handler(event, {} as never, {} as never);
+    const response = result as { statusCode: number; body: string };
+    expect(response.statusCode).toBe(400);
+    expect(JSON.parse(response.body).error).toContain('missing_table');
+    expect(JSON.parse(response.body).error).toContain('latest published drop-table catalog');
   });
 });

@@ -12,6 +12,9 @@ The catalog system stores **versioned game metadata** that the ZoneServer and ot
 - **status** — buff/debuff effect definitions
 - **element** — elemental damage types
 - **resonance** — class synergy mechanics
+- **item** — stackable items (id, name, iconRef, stackSize, rarity)
+- **monster** — monsters with dropTableId, xpReward, moneyReward
+- **drop-table** — loot rolls (itemId, chance, min/max quantity)
 
 Each catalog type can have multiple versions. Once a version is **published**, it becomes **immutable** — you cannot change it. To update game data, you publish a new version.
 
@@ -150,7 +153,10 @@ Returns the current highest published version for each catalog type. ZoneServer 
     "skill": 1,
     "status": 1,
     "element": 1,
-    "resonance": 1
+    "resonance": 1,
+    "item": 1,
+    "monster": 1,
+    "drop-table": 1
   },
   "timestamp": "2024-06-15T10:30:00.000Z"
 }
@@ -197,7 +203,7 @@ Returns the full catalog data for a specific version.
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| `catalogType` | string | One of: `combat-constants`, `class`, `skill`, `status`, `element`, `resonance` |
+| `catalogType` | string | One of: `combat-constants`, `class`, `skill`, `status`, `element`, `resonance`, `item`, `monster`, `drop-table` |
 | `version` | integer | Version number (must be ≥ 1) |
 
 **Response (200):**
@@ -269,7 +275,16 @@ To add, edit, or remove entries, POST the complete new `data` array (or object f
 `combat-constants`). Omitted entries from the previous version are simply not present
 in the new version; old versions remain immutable. New entity ids are accepted —
 runtime validation only checks that `data` is an object (combat-constants) or a
-non-empty array (all other types). An empty `data` array returns **400**.
+non-empty array (all other types), except **item** / **drop-table** / **monster**
+which also check field types and cross-catalog ids. An empty `data` array returns **400**.
+
+**Cross-catalog references (MMO-83):** catalogs are versioned independently.
+On POST, `drop-table` entry `itemId` values are checked against the **latest
+published item catalog**, and `monster.dropTableId` against the **latest
+published drop-table catalog**. Unknown ids return 400. Publish items first,
+then drop tables, then monsters. ZoneServer still pins each type separately
+at boot — pin compatible versions together. There is no `itemCatalogVersion`
+field on drop-table; latest-published at publish time is the contract.
 
 Entity ids (`classId`, `skillId`, `statusId`, `elementId`, `resonanceId`, and
 references such as a class `resonance` or skill `element`) are open string ids
@@ -284,12 +299,12 @@ accepts any backend `ResourceId` (`resolve`, `focus`, `mana`, `charge`, `radianc
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| `catalogType` | string | One of: `combat-constants`, `class`, `skill`, `status`, `element`, `resonance` |
+| `catalogType` | string | One of: `combat-constants`, `class`, `skill`, `status`, `element`, `resonance`, `item`, `monster`, `drop-table` |
 
 **Request Body:**
 
 - For `combat-constants`, `data` must be an **object**
-- For all other types (`class`, `skill`, `status`, `element`, `resonance`), `data` must be an **array**
+- For all other types (`class`, `skill`, `status`, `element`, `resonance`, `item`, `monster`, `drop-table`), `data` must be an **array**
 
 Example for `class`:
 

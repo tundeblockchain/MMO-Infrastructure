@@ -10,6 +10,9 @@ import { CombatConstants } from './combat-constants';
 import { ClassDefinition } from './class';
 import { SkillDefinition } from './skill';
 import { StatusDefinition, ElementDefinition, ResonanceDefinition } from './status-element-resonance';
+import { ItemDefinition } from './item';
+import { MonsterDefinition } from './monster';
+import { DropTableDefinition } from './drop-table';
 
 export interface CatalogVersion {
   /** Version number (monotonically increasing) */
@@ -56,12 +59,30 @@ export interface ResonanceCatalog extends CatalogVersion {
   data: ResonanceDefinition[];
 }
 
+export interface ItemCatalog extends CatalogVersion {
+  catalogType: 'item';
+  data: ItemDefinition[];
+}
+
+export interface MonsterCatalog extends CatalogVersion {
+  catalogType: 'monster';
+  data: MonsterDefinition[];
+}
+
+export interface DropTableCatalog extends CatalogVersion {
+  catalogType: 'drop-table';
+  data: DropTableDefinition[];
+}
+
 export type GameCatalog =
   | CombatConstantsCatalog
   | ClassCatalog
   | SkillCatalog
   | StatusCatalog
   | ElementCatalog
-  | ResonanceCatalog;
+  | ResonanceCatalog
+  | ItemCatalog
+  | MonsterCatalog
+  | DropTableCatalog;
 
 export type CatalogType = GameCatalog['catalogType'];

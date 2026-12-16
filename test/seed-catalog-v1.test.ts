@@ -29,6 +29,9 @@ import {
   STATUSES_V1,
   ELEMENTS_V1,
   RESONANCES_V1,
+  ITEMS_V1,
+  MONSTERS_V1,
+  DROP_TABLES_V1,
   seedCatalogV1,
 } from '../lib/game-metadata';
 
@@ -557,7 +560,7 @@ describe('Seed Helper - Repository Integration', () => {
   });
 
   describe('seedCatalogV1', () => {
-    it('should seed and publish all six catalog types at v1', async () => {
+    it('should seed and publish all nine catalog types at v1', async () => {
       let putCallCount = 0;
       let updateCallCount = 0;
       const storedItems: Record<string, unknown> = {};
@@ -591,9 +594,9 @@ describe('Seed Helper - Repository Integration', () => {
 
       const result = await seedCatalogV1(repository);
 
-      // 6 v1 catalogs + 1 v2 combat-constants = 7 puts, 7 publishes
-      expect(putCallCount).toBe(7);
-      expect(updateCallCount).toBe(7);
+      // 9 v1 catalogs + 1 v2 combat-constants = 10 puts, 10 publishes
+      expect(putCallCount).toBe(10);
+      expect(updateCallCount).toBe(10);
 
       // Result returns v2 combat-constants (latest)
       expect(result.combatConstants.status).toBe('published');
@@ -602,6 +605,12 @@ describe('Seed Helper - Repository Integration', () => {
       expect(result.skills.status).toBe('published');
       expect(result.classes.data).toHaveLength(6);
       expect(result.skills.data).toHaveLength(48);
+      expect(result.items.status).toBe('published');
+      expect(result.items.data).toEqual(ITEMS_V1);
+      expect(result.dropTables.status).toBe('published');
+      expect(result.dropTables.data).toEqual(DROP_TABLES_V1);
+      expect(result.monsters.status).toBe('published');
+      expect(result.monsters.data).toEqual(MONSTERS_V1);
     });
   });
 

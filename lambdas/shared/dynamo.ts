@@ -5,7 +5,12 @@ import {
   PutCommand,
   QueryCommand,
 } from '@aws-sdk/lib-dynamodb';
-import { CharacterRecord, CharacterSummary, DEFAULT_CHARACTER_STATS } from './models';
+import {
+  CharacterRecord,
+  CharacterSummary,
+  DEFAULT_CHARACTER_STATS,
+  normalizeInventory,
+} from './models';
 import { randomUUID } from 'crypto';
 
 /** Thrown when a conditional character write fails the accountId == uid check. */
@@ -87,6 +92,7 @@ export async function createCharacter(accountId: string, name: string): Promise<
     accountId,
     name,
     ...DEFAULT_CHARACTER_STATS,
+    inventory: [],
     createdAt: now,
     updatedAt: now,
   };
@@ -132,7 +138,10 @@ export async function getCharacter(
     return null;
   }
 
-  return record;
+  return {
+    ...record,
+    inventory: normalizeInventory(record.inventory),
+  };
 }
 
 /**

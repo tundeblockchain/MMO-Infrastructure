@@ -36,6 +36,13 @@ import {
   parseJsonBody,
 } from '../shared/http';
 import { verifyFirebaseIdToken } from '../shared/auth';
+import {
+  collectDropTableIds,
+  collectItemIds,
+  validateDropTableCatalog,
+  validateItemCatalog,
+  validateMonsterCatalog,
+} from '../../lib/game-metadata/validation';
 
 const client = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const tableName = process.env.TABLE_NAME!;
@@ -49,6 +56,9 @@ const CATALOG_TYPES = [
   'status',
   'element',
   'resonance',
+  'item',
+  'monster',
+  'drop-table',
 ] as const;
 
 type CatalogType = (typeof CATALOG_TYPES)[number];
@@ -247,10 +257,41 @@ class VersionConflictError extends Error {
 }
 
 /**
- * Validate catalog data has basic structure.
+ * Latest published catalog `data` for a type, or null if none exists.
+ * Used to resolve cross-catalog ids (drop-table → item, monster → drop-table)
+ * against the latest published referenced catalog.
+ */
+async function getLatestPublishedCatalogData(
+  catalogType: CatalogType
+): Promise<unknown | null> {
+  const result = await client.send(
+    new QueryCommand({
+      TableName: tableName,
+      IndexName: 'GSI2',
+      KeyConditionExpression: 'GSI2PK = :gsi2pk AND begins_with(GSI2SK, :prefix)',
+      ExpressionAttributeValues: {
+        ':gsi2pk': gsi2Pk('published'),
+        ':prefix': `${catalogType}#VERSION#`,
+      },
+      ScanIndexForward: false,
+      Limit: 1,
+    })
+  );
+
+  if (!result.Items || result.Items.length === 0) {
+    return null;
+  }
+  return result.Items[0].data ?? null;
+}
+
+/**
+ * Validate catalog data has basic structure (and loot cross-catalog refs).
  * Returns error message if invalid, null if valid.
  */
-function validateCatalogData(catalogType: CatalogType, data: unknown): string | null {
+async function validateCatalogData(
+  catalogType: CatalogType,
+  data: unknown
+): Promise<string | null> {
   if (data === null || data === undefined) {
     return 'Catalog data is required';
   }
@@ -277,6 +318,37 @@ function validateCatalogData(catalogType: CatalogType, data: unknown): string | 
         return validateSkillEffects(data);
       }
       break;
+
+    case 'item':
+      return validateItemCatalog(data);
+
+    case 'drop-table': {
+      if (!Array.isArray(data)) {
+        return 'drop-table data must be an array';
+      }
+      if (data.length === 0) {
+        return 'drop-table data must not be an empty array';
+      }
+      const itemData = await getLatestPublishedCatalogData('item');
+      if (itemData === null) {
+        return 'Cannot validate drop-table itemId references because no published item catalog exists';
+      }
+      return validateDropTableCatalog(data, collectItemIds(itemData));
+    }
+
+    case 'monster': {
+      if (!Array.isArray(data)) {
+        return 'monster data must be an array';
+      }
+      if (data.length === 0) {
+        return 'monster data must not be an empty array';
+      }
+      const dropTableData = await getLatestPublishedCatalogData('drop-table');
+      if (dropTableData === null) {
+        return 'Cannot validate monster dropTableId references because no published drop-table catalog exists';
+      }
+      return validateMonsterCatalog(data, collectDropTableIds(dropTableData));
+    }
   }
 
   return null;
@@ -329,7 +401,7 @@ export const handler: APIGatewayProxyHandlerV2 = async (event) => {
         return badRequest('Request body must be valid JSON');
       }
 
-      const validationError = validateCatalogData(catalogType, body.data);
+      const validationError = await validateCatalogData(catalogType, body.data);
       if (validationError) {
         return badRequest(validationError);
       }

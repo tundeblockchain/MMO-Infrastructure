@@ -1,0 +1,155 @@
+/**
+ * Loot catalog validation - MMO-83
+ *
+ * Item, monster, and drop-table catalogs plus cross-catalog id checks.
+ */
+
+import {
+  DROP_TABLES_V1,
+  ITEMS_V1,
+  MONSTERS_V1,
+  collectDropTableIds,
+  collectItemIds,
+  validateDropTableCatalog,
+  validateItemCatalog,
+  validateMonsterCatalog,
+} from '../lib/game-metadata';
+
+const itemIds = collectItemIds(ITEMS_V1);
+const dropTableIds = collectDropTableIds(DROP_TABLES_V1);
+
+describe('Item catalog validation (MMO-83)', () => {
+  it('accepts seed items', () => {
+    expect(validateItemCatalog(ITEMS_V1)).toBeNull();
+  });
+
+  it('rejects a non-array', () => {
+    expect(validateItemCatalog({ id: 'iron_shard' })).toBe('item data must be an array');
+  });
+
+  it('rejects an empty array', () => {
+    expect(validateItemCatalog([])).toBe('item data must not be an empty array');
+  });
+
+  it('rejects stackSize below 1', () => {
+    const data = [{ ...ITEMS_V1[0], stackSize: 0 }];
+    expect(validateItemCatalog(data)).toContain('stackSize');
+  });
+
+  it('rejects unknown rarity', () => {
+    const data = [{ ...ITEMS_V1[0], rarity: 'mythic' }];
+    expect(validateItemCatalog(data)).toContain('rarity');
+  });
+});
+
+describe('Drop-table catalog validation (MMO-83)', () => {
+  it('accepts seed drop tables against seed items', () => {
+    expect(validateDropTableCatalog(DROP_TABLES_V1, itemIds)).toBeNull();
+  });
+
+  it('rejects a drop-table entry with an unknown item id', () => {
+    const data = [
+      {
+        id: 'bad_table',
+        entries: [
+          { itemId: 'ghost_shard', chance: 0.5, minQuantity: 1, maxQuantity: 1 },
+        ],
+      },
+    ];
+    const error = validateDropTableCatalog(data, itemIds);
+    expect(error).toContain('itemId');
+    expect(error).toContain('ghost_shard');
+    expect(error).toContain('latest published item catalog');
+  });
+
+  it('rejects chance outside 0..1', () => {
+    const data = [
+      {
+        id: 'bad_chance',
+        entries: [
+          { itemId: 'iron_shard', chance: 1.5, minQuantity: 1, maxQuantity: 1 },
+        ],
+      },
+    ];
+    expect(validateDropTableCatalog(data, itemIds)).toContain('chance');
+  });
+
+  it('rejects maxQuantity below minQuantity', () => {
+    const data = [
+      {
+        id: 'bad_qty',
+        entries: [
+          { itemId: 'iron_shard', chance: 0.5, minQuantity: 3, maxQuantity: 1 },
+        ],
+      },
+    ];
+    expect(validateDropTableCatalog(data, itemIds)).toContain('maxQuantity');
+  });
+
+  it('rejects minQuantity below 1', () => {
+    const data = [
+      {
+        id: 'bad_min',
+        entries: [
+          { itemId: 'iron_shard', chance: 0.5, minQuantity: 0, maxQuantity: 1 },
+        ],
+      },
+    ];
+    expect(validateDropTableCatalog(data, itemIds)).toContain('minQuantity');
+  });
+});
+
+describe('Monster catalog validation (MMO-83)', () => {
+  it('accepts seed monsters against seed drop tables', () => {
+    expect(validateMonsterCatalog(MONSTERS_V1, dropTableIds)).toBeNull();
+  });
+
+  it('rejects an unknown dropTableId', () => {
+    const data = [
+      {
+        id: 'lost_spawn',
+        name: 'Lost Spawn',
+        dropTableId: 'missing_table',
+        xpReward: 25,
+        moneyReward: 5,
+      },
+    ];
+    const error = validateMonsterCatalog(data, dropTableIds);
+    expect(error).toContain('dropTableId');
+    expect(error).toContain('missing_table');
+    expect(error).toContain('latest published drop-table catalog');
+  });
+
+  it('rejects negative xpReward', () => {
+    const data = [{ ...MONSTERS_V1[0], xpReward: -1 }];
+    expect(validateMonsterCatalog(data, dropTableIds)).toContain('xpReward');
+  });
+});
+
+describe('Seed loot catalogs (MMO-83)', () => {
+  it('has a few original items covering all rarities', () => {
+    expect(ITEMS_V1.length).toBeGreaterThanOrEqual(4);
+    const rarities = new Set(ITEMS_V1.map((item) => item.rarity));
+    expect(rarities.has('common')).toBe(true);
+    expect(rarities.has('legendary')).toBe(true);
+  });
+
+  it('has a couple of monsters and drop tables', () => {
+    expect(MONSTERS_V1.length).toBeGreaterThanOrEqual(2);
+    expect(DROP_TABLES_V1.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('every drop-table entry itemId exists in ITEMS_V1', () => {
+    for (const table of DROP_TABLES_V1) {
+      for (const entry of table.entries) {
+        expect(itemIds.has(entry.itemId)).toBe(true);
+      }
+    }
+  });
+
+  it('every monster dropTableId exists in DROP_TABLES_V1', () => {
+    for (const monster of MONSTERS_V1) {
+      expect(dropTableIds.has(monster.dropTableId)).toBe(true);
+    }
+  });
+});

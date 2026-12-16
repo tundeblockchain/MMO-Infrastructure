@@ -45,7 +45,7 @@ import {
   timingSafeEqualString,
   unauthorized,
 } from '../shared/http';
-import { CharacterRecord } from '../shared/models';
+import { CharacterRecord, normalizeInventory, validateInventory } from '../shared/models';
 
 type JwtAuth = { ok: true; via: 'jwt'; accountId: string };
 type InternalAuth = { ok: true; via: 'internal' };
@@ -300,6 +300,12 @@ export const handler: APIGatewayProxyHandlerV2 = async (event) => {
       }
 
       const patch = stripIdentityFields(payload);
+      if ('inventory' in patch) {
+        const inventoryError = validateInventory(patch.inventory);
+        if (inventoryError) {
+          return badRequest(inventoryError);
+        }
+      }
       const updated = await saveCharacter(
         {
           ...existing,
@@ -308,6 +314,9 @@ export const handler: APIGatewayProxyHandlerV2 = async (event) => {
           accountId: existing.accountId,
           name: existing.name,
           createdAt: existing.createdAt,
+          inventory: Array.isArray(patch.inventory)
+            ? patch.inventory
+            : normalizeInventory(existing.inventory),
         },
         existing.accountId
       );
