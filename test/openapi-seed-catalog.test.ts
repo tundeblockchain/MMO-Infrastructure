@@ -509,7 +509,9 @@ describe('OpenAPI spec vs seed catalogs (MMO-31)', () => {
       expect(required).toContain('wireId');
       expect((itemProps.wireId as JsonSchema).type).toBe('integer');
       expect((itemProps.wireId as JsonSchema).minimum).toBe(1);
+      expect((itemProps.wireId as JsonSchema).maximum).toBe(2147483647);
       expect(validateItem!({ ...ITEMS_V1[0], wireId: 0 })).toBe(false);
+      expect(validateItem!({ ...ITEMS_V1[0], wireId: 2147483648 })).toBe(false);
       const { wireId: _omitted, ...withoutWireId } = ITEMS_V1[0];
       expect(validateItem!(withoutWireId)).toBe(false);
     });

@@ -7,9 +7,16 @@
  * validation uses the latest published item catalog (for drop-table
  * itemId) and the latest published drop-table catalog (for monster
  * dropTableId).
+ *
+ * Item wireId mappings are sticky across versions: a later item catalog
+ * must keep every previously published id/wireId pair. New items may only
+ * use unused wireIds. Retiring items is not allowed.
  */
 
 import { ITEM_RARITIES } from './models/item';
+
+/** Maximum ZoneServer i32 wireId (0 is reserved for "no item"). */
+export const MAX_ITEM_WIRE_ID = 2147483647;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -67,8 +74,8 @@ export function validateItemCatalog(data: unknown): string | null {
       return `${prefix}.id "${row.id}" is duplicated`;
     }
     seen.add(row.id);
-    if (!isInteger(row.wireId) || row.wireId < 1) {
-      return `${prefix}.wireId must be an integer >= 1`;
+    if (!isInteger(row.wireId) || row.wireId < 1 || row.wireId > MAX_ITEM_WIRE_ID) {
+      return `${prefix}.wireId must be an integer >= 1 and <= ${MAX_ITEM_WIRE_ID}`;
     }
     if (seenWireIds.has(row.wireId)) {
       return `${prefix}.wireId ${row.wireId} is duplicated`;
@@ -90,6 +97,62 @@ export function validateItemCatalog(data: unknown): string | null {
       return `${prefix}.rarity must be one of: ${ITEM_RARITIES.join(', ')}`;
     }
   }
+  return null;
+}
+
+function collectItemWireMappings(data: unknown): {
+  byId: Map<string, number>;
+  byWireId: Map<number, string>;
+} {
+  const byId = new Map<string, number>();
+  const byWireId = new Map<number, string>();
+  if (!Array.isArray(data)) {
+    return { byId, byWireId };
+  }
+  for (const row of data) {
+    if (!isRecord(row) || !isNonEmptyString(row.id) || !isInteger(row.wireId)) {
+      continue;
+    }
+    byId.set(row.id, row.wireId);
+    byWireId.set(row.wireId, row.id);
+  }
+  return { byId, byWireId };
+}
+
+/**
+ * Enforce sticky id ↔ wireId pairs against the latest published item catalog.
+ * Skip (return null) when `previous` has no mappings (nothing published yet).
+ */
+export function validateItemWireIdStability(
+  previous: unknown,
+  next: unknown
+): string | null {
+  const prev = collectItemWireMappings(previous);
+  if (prev.byId.size === 0) {
+    return null;
+  }
+  const nextMaps = collectItemWireMappings(next);
+
+  for (const [wireId, prevId] of prev.byWireId) {
+    const nextId = nextMaps.byWireId.get(wireId);
+    if (nextId !== undefined && nextId !== prevId) {
+      return `wireId ${wireId} was published for item "${prevId}" and cannot be reused for item "${nextId}"`;
+    }
+  }
+
+  for (const [id, prevWireId] of prev.byId) {
+    const nextWireId = nextMaps.byId.get(id);
+    if (nextWireId !== undefined && nextWireId !== prevWireId) {
+      return `item "${id}" was published with wireId ${prevWireId} and cannot change to wireId ${nextWireId}`;
+    }
+  }
+
+  for (const [id, prevWireId] of prev.byId) {
+    if (!nextMaps.byId.has(id)) {
+      return `item "${id}" (wireId ${prevWireId}) is missing from the new catalog; retiring items is not allowed`;
+    }
+  }
+
   return null;
 }
 

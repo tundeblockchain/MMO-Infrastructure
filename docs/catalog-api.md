@@ -278,6 +278,24 @@ runtime validation only checks that `data` is an object (combat-constants) or a
 non-empty array (all other types), except **item** / **drop-table** / **monster**
 which also check field types and cross-catalog ids. An empty `data` array returns **400**.
 
+**Item `wireId` stability (MMO-83):** `wireId` is the i32 on the ZoneServer wire
+(LootSpawn 70, LootPickupResult 72, inventory opcodes 73/74). `0` is reserved for
+"no item / gold only". Valid catalog values are integers `1..2147483647`, unique
+within the payload.
+
+When a previous **published** item catalog exists, POST checks the new payload
+against that **latest published** version and returns **400** if:
+
+1. a `wireId` from the previous version is mapped to a different item `id`, or
+2. an item `id` from the previous version has a different `wireId`, or
+3. an item `id` / `wireId` pair from the previous version is missing.
+
+If no item catalog has been published yet, this check is skipped. A valid later
+version is a **superset**: every previously published pair is kept, and new items
+use unused `wireId`s. **Retiring items is out of scope** — dropping a published
+mapping is rejected. Because removals are rejected, checking the latest published
+version is enough; earlier versions cannot have mappings that the latest dropped.
+
 **Cross-catalog references (MMO-83):** catalogs are versioned independently.
 On POST, `drop-table` entry `itemId` values are checked against the **latest
 published item catalog**, and `monster.dropTableId` against the **latest

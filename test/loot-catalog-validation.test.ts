@@ -7,11 +7,13 @@
 import {
   DROP_TABLES_V1,
   ITEMS_V1,
+  MAX_ITEM_WIRE_ID,
   MONSTERS_V1,
   collectDropTableIds,
   collectItemIds,
   validateDropTableCatalog,
   validateItemCatalog,
+  validateItemWireIdStability,
   validateMonsterCatalog,
 } from '../lib/game-metadata';
 
@@ -51,6 +53,12 @@ describe('Item catalog validation (MMO-83)', () => {
     expect(validateItemCatalog([{ ...ITEMS_V1[0], wireId: -1 }])).toContain('wireId');
   });
 
+  it('rejects a wireId above the i32 maximum', () => {
+    expect(
+      validateItemCatalog([{ ...ITEMS_V1[0], wireId: MAX_ITEM_WIRE_ID + 1 }])
+    ).toContain('wireId');
+  });
+
   it('rejects a duplicate wireId', () => {
     const data = [
       { ...ITEMS_V1[0], id: 'iron_shard', wireId: 1 },
@@ -65,6 +73,43 @@ describe('Item catalog validation (MMO-83)', () => {
     const wireIds = ITEMS_V1.map((item) => item.wireId);
     expect(wireIds).toEqual(ITEMS_V1.map((_, i) => i + 1));
     expect(new Set(wireIds).size).toBe(ITEMS_V1.length);
+  });
+});
+
+describe('Item wireId stability (MMO-83)', () => {
+  const previous = [ITEMS_V1[0], ITEMS_V1[1]];
+
+  it('skips when no previous mappings exist', () => {
+    expect(validateItemWireIdStability([], previous)).toBeNull();
+    expect(validateItemWireIdStability(null, previous)).toBeNull();
+  });
+
+  it('rejects a wireId remapped to a different item id', () => {
+    const next = [{ ...ITEMS_V1[1], id: 'new_ore', wireId: 1 }];
+    const error = validateItemWireIdStability([ITEMS_V1[0]], next);
+    expect(error).toContain('wireId 1');
+    expect(error).toContain('iron_shard');
+    expect(error).toContain('new_ore');
+  });
+
+  it('rejects an existing item id with a different wireId', () => {
+    const next = [{ ...ITEMS_V1[0], wireId: 7 }];
+    const error = validateItemWireIdStability([ITEMS_V1[0]], next);
+    expect(error).toContain('iron_shard');
+    expect(error).toContain('wireId 1');
+    expect(error).toContain('wireId 7');
+  });
+
+  it('rejects dropping a previously published id/wireId pair', () => {
+    const next = [ITEMS_V1[1]];
+    const error = validateItemWireIdStability(previous, next);
+    expect(error).toContain('iron_shard');
+    expect(error).toContain('wireId 1');
+    expect(error).toContain('retiring items is not allowed');
+  });
+
+  it('accepts a superset that keeps old pairs and adds a fresh wireId', () => {
+    expect(validateItemWireIdStability(previous, ITEMS_V1)).toBeNull();
   });
 });
 

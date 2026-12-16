@@ -19,8 +19,10 @@ export interface ItemDefinition {
   id: string;
   /**
    * ZoneServer wire protocol i32 (LootSpawn / LootPickup / inventory opcodes).
-   * Required integer >= 1, unique in this catalog. 0 is reserved for "no item".
-   * Once published, a wireId must never be reused for a different item.
+   * Required integer 1..2147483647, unique in this catalog. 0 is reserved for "no item".
+   * Once published, an id ↔ wireId pair is sticky: later versions must keep every
+   * previously published pair. New items may only use unused wireIds. Retiring
+   * items is not allowed.
    */
   wireId: number;
   /** Display name */

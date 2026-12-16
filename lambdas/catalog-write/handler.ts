@@ -13,7 +13,9 @@
  * - Each publish automatically allocates the next version number
  * - Firebase JWT required; missing/invalid/expired → 401
  * - Users-table accountType === 'admin' required; missing row or player → 403
- * - Body is a full replacement payload (adds and removals vs the previous version)
+ * - Body is a full replacement payload (adds and removals vs the previous version).
+ *   Item catalogs are an exception: published id ↔ wireId pairs are sticky;
+ *   omitting or remapping them is rejected with 400. Retiring items is not allowed.
  * - Empty `data` arrays are rejected with 400
  */
 
@@ -41,6 +43,7 @@ import {
   collectItemIds,
   validateDropTableCatalog,
   validateItemCatalog,
+  validateItemWireIdStability,
   validateMonsterCatalog,
 } from '../../lib/game-metadata/validation';
 
@@ -259,7 +262,8 @@ class VersionConflictError extends Error {
 /**
  * Latest published catalog `data` for a type, or null if none exists.
  * Used to resolve cross-catalog ids (drop-table → item, monster → drop-table)
- * against the latest published referenced catalog.
+ * and to enforce sticky item id ↔ wireId pairs against the latest published
+ * item catalog.
  */
 async function getLatestPublishedCatalogData(
   catalogType: CatalogType
@@ -319,8 +323,17 @@ async function validateCatalogData(
       }
       break;
 
-    case 'item':
-      return validateItemCatalog(data);
+    case 'item': {
+      const structural = validateItemCatalog(data);
+      if (structural) {
+        return structural;
+      }
+      const previous = await getLatestPublishedCatalogData('item');
+      if (previous === null) {
+        return null;
+      }
+      return validateItemWireIdStability(previous, data);
+    }
 
     case 'drop-table': {
       if (!Array.isArray(data)) {

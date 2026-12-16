@@ -1586,6 +1586,110 @@ describe('Loot catalogs (MMO-83)', () => {
     expect(JSON.parse(response.body).error).toContain('duplicated');
   });
 
+  const publishedItems = [
+    {
+      id: 'iron_shard',
+      wireId: 1,
+      name: 'Iron Shard',
+      iconRef: 'icons/items/iron_shard.png',
+      stackSize: 99,
+      rarity: 'common',
+    },
+    {
+      id: 'copper_coil',
+      wireId: 2,
+      name: 'Copper Coil',
+      iconRef: 'icons/items/copper_coil.png',
+      stackSize: 50,
+      rarity: 'uncommon',
+    },
+  ];
+
+  it('rejects remapping a published wireId to a different item id', async () => {
+    mockVersionAndLatest([publishedItems[0]]);
+    const event = createMockEvent('POST', '/catalog/item/versions', {
+      authorization: VALID_TOKEN,
+      body: {
+        data: [
+          {
+            id: 'new_ore',
+            wireId: 1,
+            name: 'New Ore',
+            iconRef: 'icons/items/new_ore.png',
+            stackSize: 99,
+            rarity: 'common',
+          },
+        ],
+      },
+    });
+    const result = await handler(event, {} as never, {} as never);
+    const response = result as { statusCode: number; body: string };
+    expect(response.statusCode).toBe(400);
+    expect(JSON.parse(response.body).error).toContain('wireId 1');
+    expect(JSON.parse(response.body).error).toContain('iron_shard');
+    expect(JSON.parse(response.body).error).toContain('new_ore');
+  });
+
+  it('rejects changing a published item id to a different wireId', async () => {
+    mockVersionAndLatest([publishedItems[0]]);
+    const event = createMockEvent('POST', '/catalog/item/versions', {
+      authorization: VALID_TOKEN,
+      body: {
+        data: [
+          {
+            ...publishedItems[0],
+            wireId: 7,
+          },
+        ],
+      },
+    });
+    const result = await handler(event, {} as never, {} as never);
+    const response = result as { statusCode: number; body: string };
+    expect(response.statusCode).toBe(400);
+    expect(JSON.parse(response.body).error).toContain('iron_shard');
+    expect(JSON.parse(response.body).error).toContain('wireId 1');
+    expect(JSON.parse(response.body).error).toContain('wireId 7');
+  });
+
+  it('rejects dropping a previously published id/wireId pair', async () => {
+    mockVersionAndLatest(publishedItems);
+    const event = createMockEvent('POST', '/catalog/item/versions', {
+      authorization: VALID_TOKEN,
+      body: {
+        data: [publishedItems[1]],
+      },
+    });
+    const result = await handler(event, {} as never, {} as never);
+    const response = result as { statusCode: number; body: string };
+    expect(response.statusCode).toBe(400);
+    expect(JSON.parse(response.body).error).toContain('iron_shard');
+    expect(JSON.parse(response.body).error).toContain('wireId 1');
+    expect(JSON.parse(response.body).error).toContain('retiring items is not allowed');
+  });
+
+  it('publishes a superset that keeps old pairs and adds a fresh wireId', async () => {
+    mockVersionAndLatest(publishedItems);
+    const event = createMockEvent('POST', '/catalog/item/versions', {
+      authorization: VALID_TOKEN,
+      body: {
+        data: [
+          ...publishedItems,
+          {
+            id: 'aether_crystal',
+            wireId: 3,
+            name: 'Aether Crystal',
+            iconRef: 'icons/items/aether_crystal.png',
+            stackSize: 20,
+            rarity: 'rare',
+          },
+        ],
+      },
+    });
+    const result = await handler(event, {} as never, {} as never);
+    const response = result as { statusCode: number; body: string };
+    expect(response.statusCode).toBe(201);
+  });
+
   it('rejects a drop-table entry with an unknown item id', async () => {
     mockVersionAndLatest([{ id: 'iron_shard' }]);
     const event = createMockEvent('POST', '/catalog/drop-table/versions', {
