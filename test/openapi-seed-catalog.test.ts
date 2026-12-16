@@ -14,7 +14,10 @@ import {
   CLASSES_V1,
   COMBAT_CONSTANTS_V1,
   COMBAT_CONSTANTS_V2,
+  DROP_TABLES_V1,
   ELEMENTS_V1,
+  ITEMS_V1,
+  MONSTERS_V1,
   RESONANCES_V1,
   SKILLS_V1,
   STATUSES_V1,
@@ -252,6 +255,10 @@ describe('OpenAPI spec vs seed catalogs (MMO-31)', () => {
   const validateElement = ajv.getSchema('#/components/schemas/ElementDefinition');
   const validateResonance = ajv.getSchema('#/components/schemas/ResonanceDefinition');
   const validateCombat = ajv.getSchema('#/components/schemas/CombatConstantsData');
+  const validateItem = ajv.getSchema('#/components/schemas/ItemDefinition');
+  const validateMonster = ajv.getSchema('#/components/schemas/MonsterDefinition');
+  const validateDropTable = ajv.getSchema('#/components/schemas/DropTableDefinition');
+  const validateInventoryEntry = ajv.getSchema('#/components/schemas/InventoryEntry');
 
   it('loads the entity schemas used by catalog publish', () => {
     expect(validateClass).toBeDefined();
@@ -260,6 +267,10 @@ describe('OpenAPI spec vs seed catalogs (MMO-31)', () => {
     expect(validateElement).toBeDefined();
     expect(validateResonance).toBeDefined();
     expect(validateCombat).toBeDefined();
+    expect(validateItem).toBeDefined();
+    expect(validateMonster).toBeDefined();
+    expect(validateDropTable).toBeDefined();
+    expect(validateInventoryEntry).toBeDefined();
   });
 
   it('parses number/integer schema examples as YAML numbers, not strings', () => {
@@ -330,6 +341,30 @@ describe('OpenAPI spec vs seed catalogs (MMO-31)', () => {
       expectValid(validateCombat!, COMBAT_CONSTANTS_V2, 'combat-constants v2');
       assertDeclaredKeys(COMBAT_CONSTANTS_V2, schemas.CombatConstantsData, schemas, '/combat-constants/v2');
     });
+
+    it.each(ITEMS_V1.map((doc) => [doc.id, doc] as const))(
+      'item %s',
+      (_id, doc) => {
+        expectValid(validateItem!, doc, `item ${doc.id}`);
+        assertDeclaredKeys(doc, schemas.ItemDefinition, schemas, `/item/${doc.id}`);
+      }
+    );
+
+    it.each(MONSTERS_V1.map((doc) => [doc.id, doc] as const))(
+      'monster %s',
+      (_id, doc) => {
+        expectValid(validateMonster!, doc, `monster ${doc.id}`);
+        assertDeclaredKeys(doc, schemas.MonsterDefinition, schemas, `/monster/${doc.id}`);
+      }
+    );
+
+    it.each(DROP_TABLES_V1.map((doc) => [doc.id, doc] as const))(
+      'drop-table %s',
+      (_id, doc) => {
+        expectValid(validateDropTable!, doc, `drop-table ${doc.id}`);
+        assertDeclaredKeys(doc, schemas.DropTableDefinition, schemas, `/drop-table/${doc.id}`);
+      }
+    );
   });
 
   describe('MMO-31 schema gaps are declared', () => {
@@ -440,6 +475,69 @@ describe('OpenAPI spec vs seed catalogs (MMO-31)', () => {
 
     it('rejects secondaryResource values outside ResourceId', () => {
       expect(validateClass!({ ...baseClass, secondaryResource: 'energy' })).toBe(false);
+    });
+  });
+
+  describe('Loot catalogs and inventory (MMO-83)', () => {
+    it('declares item, monster, and drop-table on CatalogType', () => {
+      expect(schemas.CatalogType.enum).toEqual([
+        'combat-constants',
+        'class',
+        'skill',
+        'status',
+        'element',
+        'resonance',
+        'item',
+        'monster',
+        'drop-table',
+      ]);
+    });
+
+    it('declares ItemRarity enum', () => {
+      expect(schemas.ItemRarity.enum).toEqual([
+        'common',
+        'uncommon',
+        'rare',
+        'epic',
+        'legendary',
+      ]);
+    });
+
+    it('requires unique wireId >= 1 on ItemDefinition', () => {
+      const itemProps = schemas.ItemDefinition.properties as JsonSchema;
+      const required = schemas.ItemDefinition.required as string[];
+      expect(required).toContain('wireId');
+      expect((itemProps.wireId as JsonSchema).type).toBe('integer');
+      expect((itemProps.wireId as JsonSchema).minimum).toBe(1);
+      expect((itemProps.wireId as JsonSchema).maximum).toBe(2147483647);
+      expect(validateItem!({ ...ITEMS_V1[0], wireId: 0 })).toBe(false);
+      expect(validateItem!({ ...ITEMS_V1[0], wireId: 2147483648 })).toBe(false);
+      const { wireId: _omitted, ...withoutWireId } = ITEMS_V1[0];
+      expect(validateItem!(withoutWireId)).toBe(false);
+    });
+
+    it('rejects unknown item rarity and drop-table item ids at schema level for chance bounds', () => {
+      expect(validateItem!({ ...ITEMS_V1[0], rarity: 'mythic' })).toBe(false);
+      expect(validateItem!({ ...ITEMS_V1[0], stackSize: 0 })).toBe(false);
+      expect(
+        validateDropTable!({
+          ...DROP_TABLES_V1[0],
+          entries: [{ itemId: 'iron_shard', chance: 1.5, minQuantity: 1, maxQuantity: 1 }],
+        })
+      ).toBe(false);
+    });
+
+    it('validates InventoryEntry and CharacterRecord inventory', () => {
+      expectValid(
+        validateInventoryEntry!,
+        { itemId: 'iron_shard', quantity: 2 },
+        'inventory entry'
+      );
+      expect(validateInventoryEntry!({ itemId: '', quantity: 1 })).toBe(false);
+      expect(validateInventoryEntry!({ itemId: 'iron_shard', quantity: 0 })).toBe(false);
+      expect(schemas.CharacterRecord.required as string[]).toContain('inventory');
+      const saveProps = schemas.CharacterSaveRequest.properties as JsonSchema;
+      expect(saveProps.inventory).toBeDefined();
     });
   });
 });

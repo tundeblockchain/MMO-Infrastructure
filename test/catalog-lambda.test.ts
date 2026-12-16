@@ -181,6 +181,9 @@ describe('Catalog Lambda Handler', () => {
         'status',
         'element',
         'resonance',
+        'item',
+        'monster',
+        'drop-table',
       ];
 
       for (const catalogType of catalogTypes) {

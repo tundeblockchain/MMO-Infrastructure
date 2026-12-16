@@ -13,6 +13,9 @@ import {
   StatusCatalog,
   ElementCatalog,
   ResonanceCatalog,
+  ItemCatalog,
+  MonsterCatalog,
+  DropTableCatalog,
 } from '../index';
 import { COMBAT_CONSTANTS_V1, COMBAT_CONSTANTS_V2 } from './combat-constants';
 import { CLASSES_V1 } from './classes';
@@ -20,6 +23,9 @@ import { SKILLS_V1 } from './skills';
 import { STATUSES_V1 } from './statuses';
 import { ELEMENTS_V1 } from './elements';
 import { RESONANCES_V1 } from './resonances';
+import { ITEMS_V1 } from './items';
+import { DROP_TABLES_V1 } from './drop-tables';
+import { MONSTERS_V1 } from './monsters';
 
 export interface SeedOptions {
   version?: number;
@@ -34,6 +40,9 @@ export interface SeedResult {
   statuses: StatusCatalog;
   elements: ElementCatalog;
   resonances: ResonanceCatalog;
+  items: ItemCatalog;
+  dropTables: DropTableCatalog;
+  monsters: MonsterCatalog;
 }
 
 /**
@@ -135,6 +144,37 @@ export async function seedCatalogV1(
   await repository.publishCatalogVersion('resonance', version);
   const resonances = (await repository.getCatalogVersion<ResonanceCatalog>('resonance', version))!;
 
+  // Item catalog first so drop-table itemId refs resolve against published items
+  const itemDraft = await repository.createCatalogVersion<ItemCatalog>({
+    catalogType: 'item',
+    version,
+    createdBy,
+    releaseNotes,
+    data: ITEMS_V1,
+  });
+  await repository.publishCatalogVersion('item', version);
+  const items = (await repository.getCatalogVersion<ItemCatalog>('item', version))!;
+
+  const dropTableDraft = await repository.createCatalogVersion<DropTableCatalog>({
+    catalogType: 'drop-table',
+    version,
+    createdBy,
+    releaseNotes,
+    data: DROP_TABLES_V1,
+  });
+  await repository.publishCatalogVersion('drop-table', version);
+  const dropTables = (await repository.getCatalogVersion<DropTableCatalog>('drop-table', version))!;
+
+  const monsterDraft = await repository.createCatalogVersion<MonsterCatalog>({
+    catalogType: 'monster',
+    version,
+    createdBy,
+    releaseNotes,
+    data: MONSTERS_V1,
+  });
+  await repository.publishCatalogVersion('monster', version);
+  const monsters = (await repository.getCatalogVersion<MonsterCatalog>('monster', version))!;
+
   return {
     combatConstants,
     classes,
@@ -142,5 +182,8 @@ export async function seedCatalogV1(
     statuses,
     elements,
     resonances,
+    items,
+    dropTables,
+    monsters,
   };
 }

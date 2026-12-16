@@ -29,6 +29,9 @@ const CATALOG_TYPES = [
   'status',
   'element',
   'resonance',
+  'item',
+  'monster',
+  'drop-table',
 ] as const;
 
 type CatalogType = (typeof CATALOG_TYPES)[number];

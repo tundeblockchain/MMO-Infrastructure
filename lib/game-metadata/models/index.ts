@@ -64,6 +64,22 @@ export {
   ResonanceDefinition,
 } from './status-element-resonance';
 
+// Item, monster, drop-table (MMO-83)
+export {
+  ITEM_RARITIES,
+  ItemRarity,
+  ItemDefinition,
+} from './item';
+
+export {
+  MonsterDefinition,
+} from './monster';
+
+export {
+  DropTableEntry,
+  DropTableDefinition,
+} from './drop-table';
+
 // Catalog version containers
 export {
   CatalogVersion,
@@ -73,6 +89,9 @@ export {
   StatusCatalog,
   ElementCatalog,
   ResonanceCatalog,
+  ItemCatalog,
+  MonsterCatalog,
+  DropTableCatalog,
   GameCatalog,
   CatalogType,
 } from './catalog';

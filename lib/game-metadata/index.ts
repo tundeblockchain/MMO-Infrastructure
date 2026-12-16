@@ -8,3 +8,4 @@
 export * from './models/index';
 export * from './repository';
 export * from './seed/index';
+export * from './validation';
