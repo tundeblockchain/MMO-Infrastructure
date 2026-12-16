@@ -18,7 +18,10 @@ import {
   QueryCommand,
   TransactWriteCommand,
 } from '@aws-sdk/lib-dynamodb';
-import { ConditionalCheckFailedException } from '@aws-sdk/client-dynamodb';
+import {
+  ConditionalCheckFailedException,
+  TransactionCanceledException,
+} from '@aws-sdk/client-dynamodb';
 import { mockClient } from 'aws-sdk-client-mock';
 import type { APIGatewayProxyEventV2 } from 'aws-lambda';
 import { handler } from '../lambdas/catalog-write/handler';
@@ -109,6 +112,17 @@ function mockUsersTableRow(item?: { uid: string; accountType: string } | null) {
 
 function mockAdminUser(uid = VALID_ACCOUNT_ID) {
   mockUsersTableRow({ uid, accountType: 'admin' });
+}
+
+function itemTransactCanceled(
+  reasons: Array<{ Code: string; Message?: string }>
+): TransactionCanceledException {
+  return new TransactionCanceledException({
+    message:
+      'Transaction cancelled, please refer cancellation reasons for specific reasons',
+    $metadata: {},
+    CancellationReasons: reasons,
+  });
 }
 
 describe('Catalog Write Lambda Handler', () => {
@@ -1869,6 +1883,124 @@ describe('Loot catalogs (MMO-83)', () => {
       ':pk': 'CATALOG#item',
       ':skPrefix': 'VERSION#',
     });
+  });
+
+  it('follows LastEvaluatedKey on the fallback VERSION# query (MMO-89)', async () => {
+    const pageKey = { PK: 'CATALOG#item', SK: 'VERSION#00000002' };
+    ddbMock.on(GetCommand).callsFake((input) => {
+      if (input.TableName === USERS_TABLE_NAME) {
+        return { Item: { uid: VALID_ACCOUNT_ID, accountType: 'admin' } };
+      }
+      return {};
+    });
+    ddbMock.on(QueryCommand).callsFake((input) => {
+      if (input.ConsistentRead === true && input.IndexName === undefined) {
+        if (!input.ExclusiveStartKey) {
+          return {
+            Items: [{ version: 2, status: 'draft', SK: 'VERSION#00000002' }],
+            LastEvaluatedKey: pageKey,
+          };
+        }
+        return {
+          Items: [{ data: publishedItems, version: 1, status: 'published' }],
+        };
+      }
+      return { Items: [{ version: 1 }] };
+    });
+
+    const event = createMockEvent('POST', '/catalog/item/versions', {
+      authorization: VALID_TOKEN,
+      body: { data: [publishedItems[1]] },
+    });
+    const result = await handler(event, {} as never, {} as never);
+    const response = result as { statusCode: number; body: string };
+    expect(response.statusCode).toBe(400);
+    expect(JSON.parse(response.body).error).toContain('iron_shard');
+    expect(JSON.parse(response.body).error).toContain('retiring items is not allowed');
+
+    const fallbackQueries = ddbMock.commandCalls(QueryCommand).filter((call) => {
+      const input = call.args[0].input;
+      return input.ConsistentRead === true && input.IndexName === undefined;
+    });
+    expect(fallbackQueries).toHaveLength(2);
+    expect(fallbackQueries[0].args[0].input.ExclusiveStartKey).toBeUndefined();
+    expect(fallbackQueries[1].args[0].input.ExclusiveStartKey).toEqual(pageKey);
+  });
+
+  it('uses attribute_not_exists on LATEST for the first item publish (MMO-89)', async () => {
+    ddbMock.on(QueryCommand).resolves({ Items: [] });
+    const event = createMockEvent('POST', '/catalog/item/versions', {
+      authorization: VALID_TOKEN,
+      body: { data: [publishedItems[0]] },
+    });
+    const result = await handler(event, {} as never, {} as never);
+    const response = result as { statusCode: number; body: string };
+    expect(response.statusCode).toBe(201);
+
+    const transact = ddbMock.commandCalls(TransactWriteCommand);
+    expect(transact).toHaveLength(1);
+    const transactItems = transact[0].args[0].input.TransactItems ?? [];
+    const latestPut = transactItems.find((item) => item.Put?.Item?.SK === 'LATEST');
+    expect(latestPut?.Put?.ConditionExpression).toBe('attribute_not_exists(PK)');
+    expect(latestPut?.Put?.ExpressionAttributeValues).toBeUndefined();
+  });
+
+  it('returns 409 when an item TransactWrite is cancelled by a condition failure (MMO-89)', async () => {
+    ddbMock.on(QueryCommand).resolves({ Items: [] });
+    ddbMock.on(TransactWriteCommand).rejects(
+      itemTransactCanceled([
+        { Code: 'ConditionalCheckFailed', Message: 'The conditional request failed' },
+        { Code: 'None' },
+      ])
+    );
+
+    const event = createMockEvent('POST', '/catalog/item/versions', {
+      authorization: VALID_TOKEN,
+      body: { data: [publishedItems[0]] },
+    });
+    const result = await handler(event, {} as never, {} as never);
+    const response = result as { statusCode: number; body: string };
+    expect(response.statusCode).toBe(409);
+    expect(JSON.parse(response.body).error).toContain('already exists');
+    expect(JSON.parse(response.body).error).toContain('Retry');
+  });
+
+  it('returns 409 when an item TransactWrite is cancelled by a transaction conflict (MMO-89)', async () => {
+    ddbMock.on(QueryCommand).resolves({ Items: [] });
+    ddbMock.on(TransactWriteCommand).rejects(
+      itemTransactCanceled([
+        { Code: 'TransactionConflict', Message: 'Transaction is ongoing for the item' },
+        { Code: 'None' },
+      ])
+    );
+
+    const event = createMockEvent('POST', '/catalog/item/versions', {
+      authorization: VALID_TOKEN,
+      body: { data: [publishedItems[0]] },
+    });
+    const result = await handler(event, {} as never, {} as never);
+    const response = result as { statusCode: number; body: string };
+    expect(response.statusCode).toBe(409);
+    expect(JSON.parse(response.body).error).toContain('already exists');
+  });
+
+  it('does not return 409 when an item TransactWrite is cancelled for a non-condition reason (MMO-89)', async () => {
+    ddbMock.on(QueryCommand).resolves({ Items: [] });
+    ddbMock.on(TransactWriteCommand).rejects(
+      itemTransactCanceled([
+        { Code: 'ValidationError', Message: 'One or more parameter values were invalid' },
+        { Code: 'None' },
+      ])
+    );
+
+    const event = createMockEvent('POST', '/catalog/item/versions', {
+      authorization: VALID_TOKEN,
+      body: { data: [publishedItems[0]] },
+    });
+    const result = await handler(event, {} as never, {} as never);
+    const response = result as { statusCode: number; body: string };
+    expect(response.statusCode).toBe(500);
+    expect(response.statusCode).not.toBe(409);
   });
 
   it('rejects a drop-table entry with an unknown item id', async () => {
