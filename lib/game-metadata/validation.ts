@@ -53,6 +53,7 @@ export function validateItemCatalog(data: unknown): string | null {
   }
 
   const seen = new Set<string>();
+  const seenWireIds = new Set<number>();
   for (let i = 0; i < data.length; i++) {
     const row = data[i];
     const prefix = `item[${i}]`;
@@ -66,6 +67,13 @@ export function validateItemCatalog(data: unknown): string | null {
       return `${prefix}.id "${row.id}" is duplicated`;
     }
     seen.add(row.id);
+    if (!isInteger(row.wireId) || row.wireId < 1) {
+      return `${prefix}.wireId must be an integer >= 1`;
+    }
+    if (seenWireIds.has(row.wireId)) {
+      return `${prefix}.wireId ${row.wireId} is duplicated`;
+    }
+    seenWireIds.add(row.wireId);
     if (!isNonEmptyString(row.name)) {
       return `${prefix}.name must be a non-empty string`;
     }

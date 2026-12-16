@@ -40,6 +40,32 @@ describe('Item catalog validation (MMO-83)', () => {
     const data = [{ ...ITEMS_V1[0], rarity: 'mythic' }];
     expect(validateItemCatalog(data)).toContain('rarity');
   });
+
+  it('rejects a missing wireId', () => {
+    const { wireId: _omitted, ...withoutWireId } = ITEMS_V1[0];
+    expect(validateItemCatalog([withoutWireId])).toContain('wireId');
+  });
+
+  it('rejects a non-positive wireId', () => {
+    expect(validateItemCatalog([{ ...ITEMS_V1[0], wireId: 0 }])).toContain('wireId');
+    expect(validateItemCatalog([{ ...ITEMS_V1[0], wireId: -1 }])).toContain('wireId');
+  });
+
+  it('rejects a duplicate wireId', () => {
+    const data = [
+      { ...ITEMS_V1[0], id: 'iron_shard', wireId: 1 },
+      { ...ITEMS_V1[1], id: 'copper_coil', wireId: 1 },
+    ];
+    const error = validateItemCatalog(data);
+    expect(error).toContain('wireId');
+    expect(error).toContain('duplicated');
+  });
+
+  it('seed wireIds are unique integers 1..N', () => {
+    const wireIds = ITEMS_V1.map((item) => item.wireId);
+    expect(wireIds).toEqual(ITEMS_V1.map((_, i) => i + 1));
+    expect(new Set(wireIds).size).toBe(ITEMS_V1.length);
+  });
 });
 
 describe('Drop-table catalog validation (MMO-83)', () => {

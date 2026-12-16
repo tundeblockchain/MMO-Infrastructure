@@ -12,7 +12,7 @@ The catalog system stores **versioned game metadata** that the ZoneServer and ot
 - **status** — buff/debuff effect definitions
 - **element** — elemental damage types
 - **resonance** — class synergy mechanics
-- **item** — stackable items (id, name, iconRef, stackSize, rarity)
+- **item** — stackable items (id, wireId, name, iconRef, stackSize, rarity)
 - **monster** — monsters with dropTableId, xpReward, moneyReward
 - **drop-table** — loot rolls (itemId, chance, min/max quantity)
 

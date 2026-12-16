@@ -50,7 +50,7 @@ info:
     - **status**: Buff/debuff/DoT/HoT effects (StatusDefinition[])
     - **element**: 8 damage types with strengths/weaknesses (ElementDefinition[])
     - **resonance**: 6 class synergy mechanics (ResonanceDefinition[])
-    - **item**: Stackable items with rarity and stackSize (ItemDefinition[])
+    - **item**: Stackable items with wireId, rarity and stackSize (ItemDefinition[])
     - **monster**: Monsters with dropTableId, xpReward, moneyReward (MonsterDefinition[])
     - **drop-table**: Loot rolls with itemId, chance, min/max quantity (DropTableDefinition[])
     - **combat-constants**: Global combat math constants (CombatConstantsData object)
@@ -699,7 +699,7 @@ paths:
         - **status**: Array of StatusDefinition objects (buff/debuff/dot/hot/control)
         - **element**: Array of ElementDefinition objects with strongAgainst/weakAgainst
         - **resonance**: Array of ResonanceDefinition objects with partyBonus
-        - **item**: Array of ItemDefinition objects (id, name, iconRef, stackSize, rarity)
+        - **item**: Array of ItemDefinition objects (id, wireId, name, iconRef, stackSize, rarity)
         - **monster**: Array of MonsterDefinition objects (id, name, dropTableId, xpReward, moneyReward)
         - **drop-table**: Array of DropTableDefinition objects (id, entries of itemId/chance/minQuantity/maxQuantity)
         - **combat-constants**: Single CombatConstantsData object with nested powerScaling, critical, defense, etc.
@@ -967,11 +967,13 @@ paths:
                     releaseNotes: Initial item definitions
                     data:
                       - id: iron_shard
+                        wireId: 1
                         name: Iron Shard
                         iconRef: icons/items/iron_shard.png
                         stackSize: 99
                         rarity: common
                       - id: aether_crystal
+                        wireId: 3
                         name: Aether Crystal
                         iconRef: icons/items/aether_crystal.png
                         stackSize: 20
@@ -1339,11 +1341,13 @@ paths:
                 value:
                   data:
                     - id: iron_shard
+                      wireId: 1
                       name: Iron Shard
                       iconRef: icons/items/iron_shard.png
                       stackSize: 99
                       rarity: common
                     - id: copper_coil
+                      wireId: 2
                       name: Copper Coil
                       iconRef: icons/items/copper_coil.png
                       stackSize: 50
@@ -2595,9 +2599,15 @@ components:
 
     ItemDefinition:
       type: object
-      description: Stackable item definition used by inventory and drop tables
+      description: |
+        Stackable item definition used by inventory and drop tables.
+        `id` is the catalog key (drop-table entries and CharacterRecord inventory).
+        `wireId` is the i32 sent on the ZoneServer wire (LootSpawn 70, LootPickupResult 72,
+        inventory opcodes 73/74). 0 is reserved for "no item / gold only" and is not a valid
+        catalog wireId. Once published, a wireId must never be reused for a different item.
       required:
         - id
+        - wireId
         - name
         - iconRef
         - stackSize
@@ -2605,7 +2615,14 @@ components:
       properties:
         id:
           $ref: '#/components/schemas/CatalogEntityId'
-          description: Unique item identifier
+          description: Unique catalog key used by drop-table entries and inventory
+        wireId:
+          type: integer
+          minimum: 1
+          description: |
+            ZoneServer wire protocol i32. Unique across this item catalog, >= 1.
+            0 is reserved for "no item". Never reuse a published wireId for a different item.
+          example: 1
         name:
           type: string
           minLength: 1

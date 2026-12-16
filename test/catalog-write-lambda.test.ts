@@ -629,6 +629,7 @@ describe('All Catalog Types Support', () => {
         return [
           {
             id: 'iron_shard',
+            wireId: 1,
             name: 'Iron Shard',
             iconRef: 'icons/items/iron_shard.png',
             stackSize: 99,
@@ -1516,6 +1517,7 @@ describe('Loot catalogs (MMO-83)', () => {
         data: [
           {
             id: 'iron_shard',
+            wireId: 1,
             name: 'Iron Shard',
             iconRef: 'icons/items/iron_shard.png',
             stackSize: 99,
@@ -1528,6 +1530,60 @@ describe('Loot catalogs (MMO-83)', () => {
     const response = result as { statusCode: number; body: string };
     expect(response.statusCode).toBe(201);
     expect(JSON.parse(response.body).catalogType).toBe('item');
+  });
+
+  it('rejects an item catalog with a missing wireId', async () => {
+    ddbMock.on(QueryCommand).resolves({ Items: [] });
+    const event = createMockEvent('POST', '/catalog/item/versions', {
+      authorization: VALID_TOKEN,
+      body: {
+        data: [
+          {
+            id: 'iron_shard',
+            name: 'Iron Shard',
+            iconRef: 'icons/items/iron_shard.png',
+            stackSize: 99,
+            rarity: 'common',
+          },
+        ],
+      },
+    });
+    const result = await handler(event, {} as never, {} as never);
+    const response = result as { statusCode: number; body: string };
+    expect(response.statusCode).toBe(400);
+    expect(JSON.parse(response.body).error).toContain('wireId');
+  });
+
+  it('rejects an item catalog with a duplicate wireId', async () => {
+    ddbMock.on(QueryCommand).resolves({ Items: [] });
+    const event = createMockEvent('POST', '/catalog/item/versions', {
+      authorization: VALID_TOKEN,
+      body: {
+        data: [
+          {
+            id: 'iron_shard',
+            wireId: 1,
+            name: 'Iron Shard',
+            iconRef: 'icons/items/iron_shard.png',
+            stackSize: 99,
+            rarity: 'common',
+          },
+          {
+            id: 'copper_coil',
+            wireId: 1,
+            name: 'Copper Coil',
+            iconRef: 'icons/items/copper_coil.png',
+            stackSize: 50,
+            rarity: 'uncommon',
+          },
+        ],
+      },
+    });
+    const result = await handler(event, {} as never, {} as never);
+    const response = result as { statusCode: number; body: string };
+    expect(response.statusCode).toBe(400);
+    expect(JSON.parse(response.body).error).toContain('wireId');
+    expect(JSON.parse(response.body).error).toContain('duplicated');
   });
 
   it('rejects a drop-table entry with an unknown item id', async () => {

@@ -503,6 +503,17 @@ describe('OpenAPI spec vs seed catalogs (MMO-31)', () => {
       ]);
     });
 
+    it('requires unique wireId >= 1 on ItemDefinition', () => {
+      const itemProps = schemas.ItemDefinition.properties as JsonSchema;
+      const required = schemas.ItemDefinition.required as string[];
+      expect(required).toContain('wireId');
+      expect((itemProps.wireId as JsonSchema).type).toBe('integer');
+      expect((itemProps.wireId as JsonSchema).minimum).toBe(1);
+      expect(validateItem!({ ...ITEMS_V1[0], wireId: 0 })).toBe(false);
+      const { wireId: _omitted, ...withoutWireId } = ITEMS_V1[0];
+      expect(validateItem!(withoutWireId)).toBe(false);
+    });
+
     it('rejects unknown item rarity and drop-table item ids at schema level for chance bounds', () => {
       expect(validateItem!({ ...ITEMS_V1[0], rarity: 'mythic' })).toBe(false);
       expect(validateItem!({ ...ITEMS_V1[0], stackSize: 0 })).toBe(false);
