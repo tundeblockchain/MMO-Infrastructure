@@ -54,9 +54,15 @@ describe('Item catalog validation (MMO-83)', () => {
   });
 
   it('rejects a wireId above the i32 maximum', () => {
+    const error = validateItemCatalog([{ ...ITEMS_V1[0], wireId: MAX_ITEM_WIRE_ID + 1 }]);
+    expect(error).toContain('wireId');
+    expect(error).toContain(String(MAX_ITEM_WIRE_ID));
+  });
+
+  it('accepts a wireId at the i32 maximum', () => {
     expect(
-      validateItemCatalog([{ ...ITEMS_V1[0], wireId: MAX_ITEM_WIRE_ID + 1 }])
-    ).toContain('wireId');
+      validateItemCatalog([{ ...ITEMS_V1[0], wireId: MAX_ITEM_WIRE_ID }])
+    ).toBeNull();
   });
 
   it('rejects a duplicate wireId', () => {

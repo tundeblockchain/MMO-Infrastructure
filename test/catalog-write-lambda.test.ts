@@ -1554,6 +1554,30 @@ describe('Loot catalogs (MMO-83)', () => {
     expect(JSON.parse(response.body).error).toContain('wireId');
   });
 
+  it('rejects a wireId above the i32 maximum', async () => {
+    ddbMock.on(QueryCommand).resolves({ Items: [] });
+    const event = createMockEvent('POST', '/catalog/item/versions', {
+      authorization: VALID_TOKEN,
+      body: {
+        data: [
+          {
+            id: 'iron_shard',
+            wireId: 2147483648,
+            name: 'Iron Shard',
+            iconRef: 'icons/items/iron_shard.png',
+            stackSize: 99,
+            rarity: 'common',
+          },
+        ],
+      },
+    });
+    const result = await handler(event, {} as never, {} as never);
+    const response = result as { statusCode: number; body: string };
+    expect(response.statusCode).toBe(400);
+    expect(JSON.parse(response.body).error).toContain('wireId');
+    expect(JSON.parse(response.body).error).toContain('2147483647');
+  });
+
   it('rejects an item catalog with a duplicate wireId', async () => {
     ddbMock.on(QueryCommand).resolves({ Items: [] });
     const event = createMockEvent('POST', '/catalog/item/versions', {
