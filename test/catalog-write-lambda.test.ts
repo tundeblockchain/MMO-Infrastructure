@@ -16,6 +16,7 @@ import {
   GetCommand,
   PutCommand,
   QueryCommand,
+  TransactWriteCommand,
 } from '@aws-sdk/lib-dynamodb';
 import { ConditionalCheckFailedException } from '@aws-sdk/client-dynamodb';
 import { mockClient } from 'aws-sdk-client-mock';
@@ -98,11 +99,12 @@ function decodedToken(overrides: Record<string, unknown> = {}) {
 }
 
 function mockUsersTableRow(item?: { uid: string; accountType: string } | null) {
-  if (!item) {
-    ddbMock.on(GetCommand).resolves({});
-    return;
-  }
-  ddbMock.on(GetCommand).resolves({ Item: item });
+  ddbMock.on(GetCommand).callsFake((input) => {
+    if (input.TableName === USERS_TABLE_NAME) {
+      return item ? { Item: item } : {};
+    }
+    return {};
+  });
 }
 
 function mockAdminUser(uid = VALID_ACCOUNT_ID) {
@@ -690,6 +692,7 @@ describe('All Catalog Types Support', () => {
       return { Items: [] };
     });
     ddbMock.on(PutCommand).resolves({});
+    ddbMock.on(TransactWriteCommand).resolves({});
   });
 
   it.each(ALL_CATALOG_TYPES)('should accept valid %s catalog', async (catalogType) => {
@@ -1498,9 +1501,30 @@ describe('Loot catalogs (MMO-83)', () => {
     mockAdminUser();
     mockVerifyFirebaseIdToken.mockResolvedValue(decodedToken());
     ddbMock.on(PutCommand).resolves({});
+    ddbMock.on(TransactWriteCommand).resolves({});
   });
 
   function mockVersionAndLatest(latestData: unknown) {
+    ddbMock.on(GetCommand).callsFake((input) => {
+      if (input.TableName === USERS_TABLE_NAME) {
+        return { Item: { uid: VALID_ACCOUNT_ID, accountType: 'admin' } };
+      }
+      if (input.Key?.SK === 'LATEST') {
+        return { Item: { PK: 'CATALOG#item', SK: 'LATEST', version: 1 } };
+      }
+      if (typeof input.Key?.SK === 'string' && input.Key.SK.startsWith('VERSION#')) {
+        return {
+          Item: {
+            PK: 'CATALOG#item',
+            SK: input.Key.SK,
+            version: 1,
+            status: 'published',
+            data: latestData,
+          },
+        };
+      }
+      return {};
+    });
     ddbMock.on(QueryCommand).callsFake((input) => {
       if (input.IndexName === 'GSI2') {
         return { Items: [{ data: latestData, version: 1 }] };
@@ -1712,6 +1736,139 @@ describe('Loot catalogs (MMO-83)', () => {
     const result = await handler(event, {} as never, {} as never);
     const response = result as { statusCode: number; body: string };
     expect(response.statusCode).toBe(201);
+  });
+
+  it('reads the latest published item catalog with ConsistentRead on the base table (MMO-87)', async () => {
+    mockVersionAndLatest(publishedItems);
+    const event = createMockEvent('POST', '/catalog/item/versions', {
+      authorization: VALID_TOKEN,
+      body: {
+        data: [
+          ...publishedItems,
+          {
+            id: 'aether_crystal',
+            wireId: 3,
+            name: 'Aether Crystal',
+            iconRef: 'icons/items/aether_crystal.png',
+            stackSize: 20,
+            rarity: 'rare',
+          },
+        ],
+      },
+    });
+    const result = await handler(event, {} as never, {} as never);
+    const response = result as { statusCode: number; body: string };
+    expect(response.statusCode).toBe(201);
+
+    const catalogGets = ddbMock.commandCalls(GetCommand);
+    const latestGet = catalogGets.find((call) => call.args[0].input.Key?.SK === 'LATEST');
+    const versionGet = catalogGets.find((call) =>
+      String(call.args[0].input.Key?.SK ?? '').startsWith('VERSION#')
+    );
+
+    expect(latestGet).toBeDefined();
+    expect(latestGet?.args[0].input.ConsistentRead).toBe(true);
+    expect(latestGet?.args[0].input.Key).toEqual({ PK: 'CATALOG#item', SK: 'LATEST' });
+
+    expect(versionGet).toBeDefined();
+    expect(versionGet?.args[0].input.ConsistentRead).toBe(true);
+    expect(versionGet?.args[0].input.Key).toEqual({
+      PK: 'CATALOG#item',
+      SK: 'VERSION#00000001',
+    });
+
+    const gsi2Queries = ddbMock
+      .commandCalls(QueryCommand)
+      .filter((call) => call.args[0].input.IndexName === 'GSI2');
+    expect(gsi2Queries).toHaveLength(0);
+
+    const transact = ddbMock.commandCalls(TransactWriteCommand);
+    expect(transact).toHaveLength(1);
+    const transactItems = transact[0].args[0].input.TransactItems ?? [];
+    const latestPut = transactItems.find((item) => item.Put?.Item?.SK === 'LATEST');
+    expect(latestPut?.Put?.ConditionExpression).toBe('version = :expected');
+    expect(latestPut?.Put?.ExpressionAttributeValues).toEqual({ ':expected': 1 });
+  });
+
+  it('returns 5xx when a published item row is missing data (MMO-87)', async () => {
+    ddbMock.on(GetCommand).callsFake((input) => {
+      if (input.TableName === USERS_TABLE_NAME) {
+        return { Item: { uid: VALID_ACCOUNT_ID, accountType: 'admin' } };
+      }
+      if (input.Key?.SK === 'LATEST') {
+        return { Item: { PK: 'CATALOG#item', SK: 'LATEST', version: 1 } };
+      }
+      if (typeof input.Key?.SK === 'string' && input.Key.SK.startsWith('VERSION#')) {
+        return {
+          Item: {
+            PK: 'CATALOG#item',
+            SK: input.Key.SK,
+            version: 1,
+            status: 'published',
+          },
+        };
+      }
+      return {};
+    });
+    ddbMock.on(QueryCommand).resolves({ Items: [] });
+
+    const event = createMockEvent('POST', '/catalog/item/versions', {
+      authorization: VALID_TOKEN,
+      body: { data: publishedItems },
+    });
+    const result = await handler(event, {} as never, {} as never);
+    const response = result as { statusCode: number; body: string };
+    expect(response.statusCode).toBe(500);
+    expect(JSON.parse(response.body).error).toBe('Published item catalog is missing data');
+  });
+
+  it('returns 5xx when a published item row has unparsable data (MMO-87)', async () => {
+    mockVersionAndLatest('not-an-array');
+    const event = createMockEvent('POST', '/catalog/item/versions', {
+      authorization: VALID_TOKEN,
+      body: { data: publishedItems },
+    });
+    const result = await handler(event, {} as never, {} as never);
+    const response = result as { statusCode: number; body: string };
+    expect(response.statusCode).toBe(500);
+    expect(JSON.parse(response.body).error).toBe('Published item catalog data is unreadable');
+  });
+
+  it('uses a consistent base-table query when the LATEST pointer is missing (MMO-87)', async () => {
+    ddbMock.on(GetCommand).callsFake((input) => {
+      if (input.TableName === USERS_TABLE_NAME) {
+        return { Item: { uid: VALID_ACCOUNT_ID, accountType: 'admin' } };
+      }
+      return {};
+    });
+    ddbMock.on(QueryCommand).callsFake((input) => {
+      if (input.ConsistentRead === true && input.IndexName === undefined) {
+        return {
+          Items: [{ data: publishedItems, version: 1, status: 'published' }],
+        };
+      }
+      return { Items: [{ version: 1 }] };
+    });
+
+    const event = createMockEvent('POST', '/catalog/item/versions', {
+      authorization: VALID_TOKEN,
+      body: { data: [publishedItems[1]] },
+    });
+    const result = await handler(event, {} as never, {} as never);
+    const response = result as { statusCode: number; body: string };
+    expect(response.statusCode).toBe(400);
+    expect(JSON.parse(response.body).error).toContain('iron_shard');
+
+    const fallbackQuery = ddbMock.commandCalls(QueryCommand).find((call) => {
+      const input = call.args[0].input;
+      return input.ConsistentRead === true && input.IndexName === undefined;
+    });
+    expect(fallbackQuery).toBeDefined();
+    expect(fallbackQuery?.args[0].input.KeyConditionExpression).toContain('PK');
+    expect(fallbackQuery?.args[0].input.ExpressionAttributeValues).toEqual({
+      ':pk': 'CATALOG#item',
+      ':skPrefix': 'VERSION#',
+    });
   });
 
   it('rejects a drop-table entry with an unknown item id', async () => {
