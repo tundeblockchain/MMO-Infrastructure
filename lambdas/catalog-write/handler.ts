@@ -21,6 +21,9 @@
  *   publishes the new version plus LATEST in one conditional transaction (MMO-87).
  * - Empty `data` arrays are rejected with 400
  * - A published item row with missing or unparsable data returns 500, not 400
+ * - LATEST may only point at a published version (MMO-92). A failed pointer
+ *   condition returns 409 that names the LATEST pointer check, not a generic
+ *   overwrite. Version allocation uses a consistent base-table read.
  */
 
 import { APIGatewayProxyHandlerV2 } from 'aws-lambda';
@@ -121,6 +124,10 @@ const VERSION_CONFLICT_CANCELLATION_CODES = new Set([
   'TransactionConflict',
 ]);
 
+function isConflictCancellationCode(code: string | undefined): boolean {
+  return !!code && VERSION_CONFLICT_CANCELLATION_CODES.has(code);
+}
+
 function isVersionConflictCancellation(err: unknown): boolean {
   if (err instanceof ConditionalCheckFailedException) {
     return true;
@@ -128,8 +135,23 @@ function isVersionConflictCancellation(err: unknown): boolean {
   if (!(err instanceof TransactionCanceledException)) {
     return false;
   }
-  return (err.CancellationReasons ?? []).some(
-    (reason) => !!reason.Code && VERSION_CONFLICT_CANCELLATION_CODES.has(reason.Code)
+  return (err.CancellationReasons ?? []).some((reason) =>
+    isConflictCancellationCode(reason?.Code)
+  );
+}
+
+/**
+ * TransactItems[1] is the LATEST pointer Put. A condition/conflict failure
+ * there is a pointer race, not a version-row overwrite (MMO-92).
+ */
+const LATEST_POINTER_TRANSACT_INDEX = 1;
+
+function isLatestPointerConflictCancellation(err: unknown): boolean {
+  if (!(err instanceof TransactionCanceledException)) {
+    return false;
+  }
+  return isConflictCancellationCode(
+    err.CancellationReasons?.[LATEST_POINTER_TRANSACT_INDEX]?.Code
   );
 }
 
@@ -226,7 +248,9 @@ function readAuthorizationHeader(
 
 /**
  * Get the next available version number for a catalog type.
- * Queries all existing versions and returns max + 1.
+ * ConsistentRead on the base table so a just-committed version is visible
+ * (MMO-92). Concurrent puts still use attribute_not_exists, so a remaining
+ * race returns 409 rather than overwriting.
  */
 async function getNextVersionNumber(catalogType: CatalogType): Promise<number> {
   const result = await client.send(
@@ -240,6 +264,7 @@ async function getNextVersionNumber(catalogType: CatalogType): Promise<number> {
       ScanIndexForward: false,
       Limit: 1,
       ProjectionExpression: 'version',
+      ConsistentRead: true,
     })
   );
 
@@ -296,6 +321,9 @@ async function publishNewCatalogVersion(
       );
     }
   } catch (err) {
+    if (isLatestPointerConflictCancellation(err)) {
+      throw new LatestPointerConflictError();
+    }
     if (isVersionConflictCancellation(err)) {
       throw new VersionConflictError(catalogType, version);
     }
@@ -371,6 +399,13 @@ class VersionConflictError extends Error {
   }
 }
 
+class LatestPointerConflictError extends Error {
+  constructor() {
+    super('LATEST pointer check failed. Retry to read the current published version.');
+    this.name = 'LatestPointerConflictError';
+  }
+}
+
 /**
  * Latest published catalog `data` for a type, or null if none exists.
  * Used to resolve cross-catalog ids (drop-table → item, monster → drop-table).
@@ -415,8 +450,9 @@ function requireReadableItemCatalogData(item: Record<string, unknown>): unknown 
  * Latest published item catalog for the sticky wireId check.
  *
  * Reads the LATEST pointer with ConsistentRead on the base table, then the
- * version row (also ConsistentRead). GSI2 is not used — that index is
- * eventually consistent and two publishes close together could skip the check.
+ * version row (also ConsistentRead). The pointed-to row must be published
+ * (MMO-92). GSI2 is not used — that index is eventually consistent and two
+ * publishes close together could skip the check.
  *
  * Seed / rows written before this pointer existed have no LATEST item; in that
  * case we ConsistentRead Query VERSION# on the same partition and treat the
@@ -455,6 +491,11 @@ async function loadLatestPublishedItemCatalog(): Promise<{
     );
     if (!row?.Item) {
       throw new PublishedCatalogUnreadableError('Published item catalog is missing data');
+    }
+    if (row.Item.status !== 'published') {
+      throw new PublishedCatalogUnreadableError(
+        'LATEST pointer does not point at a published version'
+      );
     }
     const data = requireReadableItemCatalogData(row.Item as Record<string, unknown>);
     return { data, lock: { pointerExists: true, previousVersion: version } };
@@ -670,6 +711,9 @@ export const handler: APIGatewayProxyHandlerV2 = async (event) => {
         );
         return json(201, result);
       } catch (err) {
+        if (err instanceof LatestPointerConflictError) {
+          return json(409, { error: err.message });
+        }
         if (err instanceof VersionConflictError) {
           return json(409, {
             error: `Version ${err.version} already exists for ${err.catalogType}. Retry to allocate a new version.`,
