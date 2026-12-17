@@ -190,6 +190,39 @@ describe('Catalog Write Lambda Handler', () => {
       expect(body.version).toBe(4);
     });
 
+    it('uses a consistent read when allocating the next version number (MMO-92)', async () => {
+      mockVerifyFirebaseIdToken.mockResolvedValueOnce(decodedToken());
+
+      ddbMock.on(QueryCommand).resolves({
+        Items: [{ version: 3 }],
+      });
+      ddbMock.on(PutCommand).resolves({});
+
+      const event = createMockEvent('POST', '/catalog/skill/versions', {
+        authorization: VALID_TOKEN,
+        body: {
+          data: [{ skillId: 'basic-attack', displayName: 'Basic Attack' }],
+        },
+      });
+
+      const result = await handler(event, {} as never, {} as never);
+      const response = result as { statusCode: number; body: string };
+
+      expect(response.statusCode).toBe(201);
+
+      const versionQueries = ddbMock.commandCalls(QueryCommand);
+      expect(versionQueries).toHaveLength(1);
+      expect(versionQueries[0].args[0].input.ConsistentRead).toBe(true);
+      expect(versionQueries[0].args[0].input.IndexName).toBeUndefined();
+      expect(versionQueries[0].args[0].input.KeyConditionExpression).toContain('PK');
+      expect(versionQueries[0].args[0].input.ExpressionAttributeValues).toEqual({
+        ':pk': 'CATALOG#skill',
+        ':skPrefix': 'VERSION#',
+      });
+      expect(versionQueries[0].args[0].input.Limit).toBe(1);
+      expect(versionQueries[0].args[0].input.ScanIndexForward).toBe(false);
+    });
+
     it('should support combat-constants catalog type with object data', async () => {
       mockVerifyFirebaseIdToken.mockResolvedValueOnce(decodedToken());
 
@@ -2001,6 +2034,76 @@ describe('Loot catalogs (MMO-83)', () => {
     const response = result as { statusCode: number; body: string };
     expect(response.statusCode).toBe(500);
     expect(response.statusCode).not.toBe(409);
+    expect(JSON.parse(response.body).error).toBe(
+      'Transaction cancelled, please refer cancellation reasons for specific reasons'
+    );
+  });
+
+  it('returns 409 naming the LATEST pointer check when that condition fails (MMO-92)', async () => {
+    mockVersionAndLatest(publishedItems);
+    ddbMock.on(TransactWriteCommand).rejects(
+      itemTransactCanceled([
+        { Code: 'None' },
+        { Code: 'ConditionalCheckFailed', Message: 'The conditional request failed' },
+      ])
+    );
+
+    const event = createMockEvent('POST', '/catalog/item/versions', {
+      authorization: VALID_TOKEN,
+      body: {
+        data: [
+          ...publishedItems,
+          {
+            id: 'aether_crystal',
+            wireId: 3,
+            name: 'Aether Crystal',
+            iconRef: 'icons/items/aether_crystal.png',
+            stackSize: 20,
+            rarity: 'rare',
+          },
+        ],
+      },
+    });
+    const result = await handler(event, {} as never, {} as never);
+    const response = result as { statusCode: number; body: string };
+    expect(response.statusCode).toBe(409);
+    expect(JSON.parse(response.body).error).toContain('LATEST pointer check failed');
+    expect(JSON.parse(response.body).error).not.toContain('already exists');
+  });
+
+  it('returns 500 when LATEST points at a non-published version (MMO-92)', async () => {
+    ddbMock.on(GetCommand).callsFake((input) => {
+      if (input.TableName === USERS_TABLE_NAME) {
+        return { Item: { uid: VALID_ACCOUNT_ID, accountType: 'admin' } };
+      }
+      if (input.Key?.SK === 'LATEST') {
+        return { Item: { PK: 'CATALOG#item', SK: 'LATEST', version: 1 } };
+      }
+      if (typeof input.Key?.SK === 'string' && input.Key.SK.startsWith('VERSION#')) {
+        return {
+          Item: {
+            PK: 'CATALOG#item',
+            SK: input.Key.SK,
+            version: 1,
+            status: 'draft',
+            data: publishedItems,
+          },
+        };
+      }
+      return {};
+    });
+    ddbMock.on(QueryCommand).resolves({ Items: [] });
+
+    const event = createMockEvent('POST', '/catalog/item/versions', {
+      authorization: VALID_TOKEN,
+      body: { data: publishedItems },
+    });
+    const result = await handler(event, {} as never, {} as never);
+    const response = result as { statusCode: number; body: string };
+    expect(response.statusCode).toBe(500);
+    expect(JSON.parse(response.body).error).toBe(
+      'LATEST pointer does not point at a published version'
+    );
   });
 
   it('rejects a drop-table entry with an unknown item id', async () => {
