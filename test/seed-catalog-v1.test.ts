@@ -451,6 +451,52 @@ describe('Seed Catalog V1 - Exact Spec Values', () => {
     });
   });
 
+  describe('Vanguard weapon variants (MMO-100)', () => {
+    const vanguardSkills = SKILLS_V1.filter((s) => s.classId === 'vanguard');
+    const withVariants = [
+      'vanguard_cleaving_strike',
+      'vanguard_shield_breaker',
+      'vanguard_brace',
+      'vanguard_counterblow',
+      'vanguard_war_cry',
+      'vanguard_earthshatter',
+      'vanguard_overrun',
+    ];
+
+    it('adds 1h/2h animationKey on active Vanguard skills without changing coefficients', () => {
+      expect(vanguardSkills).toHaveLength(8);
+      for (const skillId of withVariants) {
+        const skill = SKILLS_V1.find((s) => s.skillId === skillId)!;
+        expect(skill.weaponVariants?.['1h']?.animationKey).toBe(`${skillId}_1h`);
+        expect(skill.weaponVariants?.['2h']?.animationKey).toBe(`${skillId}_2h`);
+      }
+      const cleaving = SKILLS_V1.find((s) => s.skillId === 'vanguard_cleaving_strike')!;
+      expect(cleaving.coefficients.basePower).toBe(1.50);
+    });
+
+    it('skips weaponVariants on passive Unbreakable', () => {
+      const unbreakable = SKILLS_V1.find((s) => s.skillId === 'vanguard_unbreakable')!;
+      expect(unbreakable.kind).toBe('passive');
+      expect(unbreakable.weaponVariants).toBeUndefined();
+    });
+
+    it('gives Overrun dash displacement and Earthshatter leap displacement on both variants', () => {
+      const overrun = SKILLS_V1.find((s) => s.skillId === 'vanguard_overrun')!;
+      const earthshatter = SKILLS_V1.find((s) => s.skillId === 'vanguard_earthshatter')!;
+      const dash = { kind: 'dash', maxDistance: 10, durationMs: 600 };
+      const leap = { kind: 'leap', maxDistance: 5, durationMs: 250 };
+      expect(overrun.weaponVariants?.['1h']?.displacement).toEqual(dash);
+      expect(overrun.weaponVariants?.['2h']?.displacement).toEqual(dash);
+      expect(earthshatter.weaponVariants?.['1h']?.displacement).toEqual(leap);
+      expect(earthshatter.weaponVariants?.['2h']?.displacement).toEqual(leap);
+    });
+
+    it('leaves non-Vanguard skills without weaponVariants (backward compatible)', () => {
+      const ranger = SKILLS_V1.find((s) => s.skillId === 'ranger_quickshot')!;
+      expect(ranger.weaponVariants).toBeUndefined();
+    });
+  });
+
   describe('Resonances - Decimal Bonus Percentages', () => {
     it('should have all bonusPercent values as decimals (< 1)', () => {
       for (const resonance of RESONANCES_V1) {

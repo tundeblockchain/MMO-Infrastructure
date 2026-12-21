@@ -1,7 +1,8 @@
 /**
- * Item Catalog - MMO-83
+ * Item Catalog - MMO-83 / MMO-100
  *
  * Stackable item definitions used by inventory and drop tables.
+ * MMO-100 adds optional weaponType ('none' | '1h' | '2h').
  */
 
 export const ITEM_RARITIES = [
@@ -13,6 +14,11 @@ export const ITEM_RARITIES = [
 ] as const;
 
 export type ItemRarity = (typeof ITEM_RARITIES)[number];
+
+/** Equipped weapon stance. Omitted values default to 'none' (MMO-100). */
+export const WEAPON_TYPES = ['none', '1h', '2h'] as const;
+
+export type WeaponType = (typeof WEAPON_TYPES)[number];
 
 export interface ItemDefinition {
   /** Unique catalog key used by drop-table entries and inventory */
@@ -33,4 +39,9 @@ export interface ItemDefinition {
   stackSize: number;
   /** Item rarity */
   rarity: ItemRarity;
+  /**
+   * Equipped weapon stance (MMO-100). Optional; omitted values default to `'none'`.
+   * Published catalogs are stored as posted — GET does not rewrite older versions.
+   */
+  weaponType?: WeaponType;
 }

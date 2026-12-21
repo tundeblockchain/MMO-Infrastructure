@@ -13,7 +13,7 @@
  * use unused wireIds. Retiring items is not allowed.
  */
 
-import { ITEM_RARITIES } from './models/item';
+import { ITEM_RARITIES, WEAPON_TYPES } from './models/item';
 
 /** Maximum ZoneServer i32 wireId (0 is reserved for "no item"). */
 export const MAX_ITEM_WIRE_ID = 2147483647;
@@ -95,6 +95,14 @@ export function validateItemCatalog(data: unknown): string | null {
       !(ITEM_RARITIES as readonly string[]).includes(row.rarity)
     ) {
       return `${prefix}.rarity must be one of: ${ITEM_RARITIES.join(', ')}`;
+    }
+    if (row.weaponType !== undefined) {
+      if (
+        typeof row.weaponType !== 'string' ||
+        !(WEAPON_TYPES as readonly string[]).includes(row.weaponType)
+      ) {
+        return `${prefix}.weaponType must be one of: ${WEAPON_TYPES.join(', ')}`;
+      }
     }
   }
   return null;

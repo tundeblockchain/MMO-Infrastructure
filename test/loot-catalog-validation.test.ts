@@ -80,6 +80,28 @@ describe('Item catalog validation (MMO-83)', () => {
     expect(wireIds).toEqual(ITEMS_V1.map((_, i) => i + 1));
     expect(new Set(wireIds).size).toBe(ITEMS_V1.length);
   });
+
+  it('accepts seed items without weaponType (backward compatible)', () => {
+    const { weaponType: _omitted, ...withoutWeaponType } = ITEMS_V1[0];
+    expect(withoutWeaponType).not.toHaveProperty('weaponType');
+    expect(validateItemCatalog([withoutWeaponType])).toBeNull();
+    expect(ITEMS_V1[0].weaponType).toBeUndefined();
+    expect(validateItemCatalog(ITEMS_V1)).toBeNull();
+  });
+
+  it('accepts valid weaponType none, 1h, and 2h', () => {
+    expect(validateItemCatalog([{ ...ITEMS_V1[0], weaponType: 'none' }])).toBeNull();
+    expect(validateItemCatalog([{ ...ITEMS_V1[0], weaponType: '1h' }])).toBeNull();
+    expect(validateItemCatalog([{ ...ITEMS_V1[0], weaponType: '2h' }])).toBeNull();
+  });
+
+  it('rejects unknown weaponType', () => {
+    const error = validateItemCatalog([{ ...ITEMS_V1[0], weaponType: 'dual' }]);
+    expect(error).toContain('weaponType');
+    expect(error).toContain('none');
+    expect(error).toContain('1h');
+    expect(error).toContain('2h');
+  });
 });
 
 describe('Item wireId stability (MMO-83)', () => {
@@ -209,6 +231,23 @@ describe('Seed loot catalogs (MMO-83)', () => {
     const rarities = new Set(ITEMS_V1.map((item) => item.rarity));
     expect(rarities.has('common')).toBe(true);
     expect(rarities.has('legendary')).toBe(true);
+  });
+
+  it('includes original Vanguard 1h and 2h weapons (MMO-100)', () => {
+    const arming = ITEMS_V1.find((item) => item.id === 'vanguard_arming_sword');
+    const greatsword = ITEMS_V1.find((item) => item.id === 'vanguard_greatsword');
+    expect(arming).toMatchObject({
+      wireId: 6,
+      weaponType: '1h',
+      stackSize: 1,
+      rarity: 'common',
+    });
+    expect(greatsword).toMatchObject({
+      wireId: 7,
+      weaponType: '2h',
+      stackSize: 1,
+      rarity: 'uncommon',
+    });
   });
 
   it('has a couple of monsters and drop tables', () => {

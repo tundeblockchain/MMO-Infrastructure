@@ -6,7 +6,21 @@
  * Percentages as decimals: 25% = 0.25, 90% = 0.90
  */
 
-import { SkillDefinition } from '../models';
+import { SkillDefinition, SkillWeaponVariant, SkillWeaponVariants } from '../models';
+
+/**
+ * 1h/2h animation keys (and optional extras) for a Vanguard skill.
+ * Coefficient and base timing values stay on the skill itself (MMO-100).
+ */
+function vanguardWeaponVariants(
+  skillId: string,
+  extras: Omit<SkillWeaponVariant, 'animationKey'> = {}
+): SkillWeaponVariants {
+  return {
+    '1h': { animationKey: `${skillId}_1h`, ...extras },
+    '2h': { animationKey: `${skillId}_2h`, ...extras },
+  };
+}
 
 // =============================================================================
 // VANGUARD (Physical Power)
@@ -45,6 +59,7 @@ const VANGUARD_SKILLS: SkillDefinition[] = [
     },
     unlockLevel: 1,
     iconPath: 'icons/skills/vanguard/cleaving_strike.png',
+    weaponVariants: vanguardWeaponVariants('vanguard_cleaving_strike'),
   },
   {
     skillId: 'vanguard_shield_breaker',
@@ -81,6 +96,7 @@ const VANGUARD_SKILLS: SkillDefinition[] = [
     },
     unlockLevel: 4,
     iconPath: 'icons/skills/vanguard/shield_breaker.png',
+    weaponVariants: vanguardWeaponVariants('vanguard_shield_breaker'),
   },
   {
     skillId: 'vanguard_brace',
@@ -114,6 +130,7 @@ const VANGUARD_SKILLS: SkillDefinition[] = [
     },
     unlockLevel: 8,
     iconPath: 'icons/skills/vanguard/brace.png',
+    weaponVariants: vanguardWeaponVariants('vanguard_brace'),
   },
   {
     skillId: 'vanguard_counterblow',
@@ -162,6 +179,7 @@ const VANGUARD_SKILLS: SkillDefinition[] = [
     },
     unlockLevel: 12,
     iconPath: 'icons/skills/vanguard/counterblow.png',
+    weaponVariants: vanguardWeaponVariants('vanguard_counterblow'),
   },
   {
     skillId: 'vanguard_war_cry',
@@ -191,6 +209,7 @@ const VANGUARD_SKILLS: SkillDefinition[] = [
     },
     unlockLevel: 16,
     iconPath: 'icons/skills/vanguard/war_cry.png',
+    weaponVariants: vanguardWeaponVariants('vanguard_war_cry'),
   },
   {
     skillId: 'vanguard_earthshatter',
@@ -229,6 +248,9 @@ const VANGUARD_SKILLS: SkillDefinition[] = [
     },
     unlockLevel: 22,
     iconPath: 'icons/skills/vanguard/earthshatter.png',
+    weaponVariants: vanguardWeaponVariants('vanguard_earthshatter', {
+      displacement: { kind: 'leap', maxDistance: 5, durationMs: 250 },
+    }),
   },
   {
     skillId: 'vanguard_unbreakable',
@@ -303,6 +325,9 @@ const VANGUARD_SKILLS: SkillDefinition[] = [
     },
     unlockLevel: 40,
     iconPath: 'icons/skills/vanguard/overrun.png',
+    weaponVariants: vanguardWeaponVariants('vanguard_overrun', {
+      displacement: { kind: 'dash', maxDistance: 10, durationMs: 600 },
+    }),
   },
 ];
 

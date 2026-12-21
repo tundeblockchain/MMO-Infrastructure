@@ -192,6 +192,54 @@ export interface SkillCoefficients {
   targetVariants?: Record<string, { basePower: number; scaling?: ScalingVector[] }>;
 }
 
+export const WEAPON_VARIANT_KEYS = ['1h', '2h'] as const;
+
+export type WeaponVariantKey = (typeof WEAPON_VARIANT_KEYS)[number];
+
+export const SKILL_DISPLACEMENT_KINDS = ['dash', 'leap'] as const;
+
+export type SkillDisplacementKind = (typeof SKILL_DISPLACEMENT_KINDS)[number];
+
+/**
+ * Optional per-variant timing overrides (MMO-100).
+ * Omitted fields fall back to the base skill `timing`.
+ */
+export interface SkillWeaponVariantTiming {
+  castMs?: number;
+  activeMs?: number;
+  recoveryMs?: number;
+}
+
+/**
+ * Server-authoritative caster movement for a weapon variant (MMO-100).
+ * `maxDistance` is in world units (> 0, <= 30). `durationMs` is 1..5000.
+ */
+export interface SkillWeaponDisplacement {
+  kind: SkillDisplacementKind;
+  maxDistance: number;
+  durationMs: number;
+}
+
+/**
+ * Per-weapon-type skill overrides. Omitted variant fields fall back to the
+ * base skill values. `damageMultiplier` defaults to 1.0 when omitted.
+ */
+export interface SkillWeaponVariant {
+  /** Damage multiplier (decimal, default 1.0, >= 0) */
+  damageMultiplier?: number;
+  timing?: SkillWeaponVariantTiming;
+  /** Range override in units (>= 0) */
+  range?: number;
+  /** Non-empty animation / VFX key for this weapon stance */
+  animationKey?: string;
+  displacement?: SkillWeaponDisplacement;
+}
+
+export interface SkillWeaponVariants {
+  '1h'?: SkillWeaponVariant;
+  '2h'?: SkillWeaponVariant;
+}
+
 export interface SkillDefinition {
   /** Stable skill identifier (never changes once assigned) */
   skillId: string;
@@ -244,4 +292,10 @@ export interface SkillDefinition {
   unlockLevel: number;
   /** Icon asset path */
   iconPath: string;
+  /**
+   * Per-weapon-type overrides (MMO-100). Optional; omitted fields on a variant
+   * fall back to the base skill. GET returns the stored value and does not
+   * rewrite older published versions that omit this field.
+   */
+  weaponVariants?: SkillWeaponVariants;
 }
