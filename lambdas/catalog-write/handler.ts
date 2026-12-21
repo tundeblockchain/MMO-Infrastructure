@@ -583,6 +583,10 @@ async function validateCatalogData(
         if (skillError) {
           return { ok: false, message: skillError };
         }
+        const variantError = validateSkillWeaponVariants(data);
+        if (variantError) {
+          return { ok: false, message: variantError };
+        }
       }
       break;
 
@@ -667,6 +671,142 @@ function validateSkillEffects(data: unknown[]): string | null {
     if (!isSkillEffect(effect)) {
       return `skill[${i}].effect must be one of: ${SKILL_EFFECTS.join(', ')}`;
     }
+  }
+  return null;
+}
+
+const WEAPON_VARIANT_KEYS = ['1h', '2h'] as const;
+const DISPLACEMENT_KINDS = ['dash', 'leap'] as const;
+const MAX_DISPLACEMENT_DISTANCE = 30;
+const MAX_DISPLACEMENT_DURATION_MS = 5000;
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function isInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value);
+}
+
+/**
+ * Validate optional skill `weaponVariants` (MMO-100).
+ * Absent is allowed. Present values must be an object whose only keys are
+ * '1h' / '2h', with each listed field checked when present. Does not rewrite
+ * the payload — omitted variant fields fall back to the base skill at use time.
+ */
+function validateSkillWeaponVariants(data: unknown[]): string | null {
+  for (let i = 0; i < data.length; i++) {
+    const skill = data[i];
+    if (!isPlainObject(skill)) {
+      continue;
+    }
+    if (skill.weaponVariants === undefined) {
+      continue;
+    }
+    const prefix = `skill[${i}].weaponVariants`;
+    const variants = skill.weaponVariants;
+    if (!isPlainObject(variants)) {
+      return `${prefix} must be an object`;
+    }
+    for (const key of Object.keys(variants)) {
+      if (!(WEAPON_VARIANT_KEYS as readonly string[]).includes(key)) {
+        return `${prefix} has unknown key "${key}"; allowed keys: ${WEAPON_VARIANT_KEYS.join(', ')}`;
+      }
+      const variantError = validateSkillWeaponVariant(
+        variants[key],
+        `${prefix}.${key}`
+      );
+      if (variantError) {
+        return variantError;
+      }
+    }
+  }
+  return null;
+}
+
+function validateSkillWeaponVariant(value: unknown, prefix: string): string | null {
+  if (!isPlainObject(value)) {
+    return `${prefix} must be an object`;
+  }
+  if (value.damageMultiplier !== undefined) {
+    if (!isFiniteNumber(value.damageMultiplier) || value.damageMultiplier < 0) {
+      return `${prefix}.damageMultiplier must be a number >= 0`;
+    }
+  }
+  if (value.timing !== undefined) {
+    const timingError = validateSkillWeaponVariantTiming(value.timing, `${prefix}.timing`);
+    if (timingError) {
+      return timingError;
+    }
+  }
+  if (value.range !== undefined) {
+    if (!isFiniteNumber(value.range) || value.range < 0) {
+      return `${prefix}.range must be a number >= 0`;
+    }
+  }
+  if (value.animationKey !== undefined) {
+    if (!isNonEmptyString(value.animationKey)) {
+      return `${prefix}.animationKey must be a non-empty string`;
+    }
+  }
+  if (value.displacement !== undefined) {
+    const displacementError = validateSkillWeaponDisplacement(
+      value.displacement,
+      `${prefix}.displacement`
+    );
+    if (displacementError) {
+      return displacementError;
+    }
+  }
+  return null;
+}
+
+function validateSkillWeaponVariantTiming(value: unknown, prefix: string): string | null {
+  if (!isPlainObject(value)) {
+    return `${prefix} must be an object`;
+  }
+  for (const field of ['castMs', 'activeMs', 'recoveryMs'] as const) {
+    if (value[field] === undefined) {
+      continue;
+    }
+    if (!isInteger(value[field]) || value[field] < 0) {
+      return `${prefix}.${field} must be an integer >= 0`;
+    }
+  }
+  return null;
+}
+
+function validateSkillWeaponDisplacement(value: unknown, prefix: string): string | null {
+  if (!isPlainObject(value)) {
+    return `${prefix} must be an object`;
+  }
+  if (
+    typeof value.kind !== 'string' ||
+    !(DISPLACEMENT_KINDS as readonly string[]).includes(value.kind)
+  ) {
+    return `${prefix}.kind must be one of: ${DISPLACEMENT_KINDS.join(', ')}`;
+  }
+  if (
+    !isFiniteNumber(value.maxDistance) ||
+    value.maxDistance <= 0 ||
+    value.maxDistance > MAX_DISPLACEMENT_DISTANCE
+  ) {
+    return `${prefix}.maxDistance must be a number > 0 and <= ${MAX_DISPLACEMENT_DISTANCE}`;
+  }
+  if (
+    !isInteger(value.durationMs) ||
+    value.durationMs <= 0 ||
+    value.durationMs > MAX_DISPLACEMENT_DURATION_MS
+  ) {
+    return `${prefix}.durationMs must be an integer > 0 and <= ${MAX_DISPLACEMENT_DURATION_MS}`;
   }
   return null;
 }

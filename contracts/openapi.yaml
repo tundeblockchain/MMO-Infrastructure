@@ -46,11 +46,11 @@ info:
     
     **Entity Types:**
     - **class**: 6 playable classes with startingStats (ClassDefinition[])
-    - **skill**: 48 skills with coefficients, timing, stagger, optional effect (SkillDefinition[])
+    - **skill**: 48 skills with coefficients, timing, stagger, optional effect, optional weaponVariants (SkillDefinition[])
     - **status**: Buff/debuff/DoT/HoT effects (StatusDefinition[])
     - **element**: 8 damage types with strengths/weaknesses (ElementDefinition[])
     - **resonance**: 6 class synergy mechanics (ResonanceDefinition[])
-    - **item**: Stackable items with wireId, rarity and stackSize (ItemDefinition[])
+    - **item**: Stackable items with wireId, rarity, stackSize, optional weaponType (ItemDefinition[])
     - **monster**: Monsters with dropTableId, xpReward, moneyReward (MonsterDefinition[])
     - **drop-table**: Loot rolls with itemId, chance, min/max quantity (DropTableDefinition[])
     - **combat-constants**: Global combat math constants (CombatConstantsData object)
@@ -695,11 +695,11 @@ paths:
         
         **Entity Data Shapes:**
         - **class**: Array of ClassDefinition objects with startingStats
-        - **skill**: Array of SkillDefinition objects with coefficients, timing, stagger, pvpMultipliers, optional effect (damage | heal)
+        - **skill**: Array of SkillDefinition objects with coefficients, timing, stagger, pvpMultipliers, optional effect (damage | heal), optional weaponVariants (1h/2h)
         - **status**: Array of StatusDefinition objects (buff/debuff/dot/hot/control)
         - **element**: Array of ElementDefinition objects with strongAgainst/weakAgainst
         - **resonance**: Array of ResonanceDefinition objects with partyBonus
-        - **item**: Array of ItemDefinition objects (id, wireId, name, iconRef, stackSize, rarity)
+        - **item**: Array of ItemDefinition objects (id, wireId, name, iconRef, stackSize, rarity, optional weaponType)
         - **monster**: Array of MonsterDefinition objects (id, name, dropTableId, xpReward, moneyReward)
         - **drop-table**: Array of DropTableDefinition objects (id, entries of itemId/chance/minQuantity/maxQuantity)
         - **combat-constants**: Single CombatConstantsData object with nested powerScaling, critical, defense, etc.
@@ -1675,7 +1675,7 @@ components:
             Catalog data payload. Structure depends on catalogType:
             - **combat-constants**: CombatConstantsData object with nested powerScaling, critical, etc.
             - **class**: Array of ClassDefinition with startingStats
-            - **skill**: Array of SkillDefinition with timing, stagger, pvpMultipliers, optional effect
+            - **skill**: Array of SkillDefinition with timing, stagger, pvpMultipliers, optional effect, optional weaponVariants
             - **status**: Array of StatusDefinition
             - **element**: Array of ElementDefinition with strongAgainst/weakAgainst
             - **resonance**: Array of ResonanceDefinition with partyBonus
@@ -2472,6 +2472,101 @@ components:
         iconPath:
           type: string
           example: icons/skills/vanguard/cleaving_strike.png
+        weaponVariants:
+          $ref: '#/components/schemas/SkillWeaponVariants'
+          description: |
+            Per-weapon-type overrides (MMO-100). Optional; omitted fields on a
+            variant fall back to the base skill. GET returns the stored value
+            and does not rewrite older published versions that omit this field.
+
+    SkillWeaponVariantTiming:
+      type: object
+      description: |
+        Optional per-variant timing overrides in milliseconds (MMO-100).
+        Omitted fields fall back to the base skill `timing`. Integers >= 0.
+      properties:
+        castMs:
+          type: integer
+          minimum: 0
+          description: Cast/windup time override (ms)
+          example: 0
+        activeMs:
+          type: integer
+          minimum: 0
+          description: Active/execution time override (ms)
+          example: 350
+        recoveryMs:
+          type: integer
+          minimum: 0
+          description: Recovery/backswing time override (ms)
+          example: 300
+
+    SkillWeaponDisplacement:
+      type: object
+      description: |
+        Server-authoritative caster movement for a weapon variant (MMO-100).
+        `maxDistance` is in world units (> 0, <= 30). `durationMs` is 1..5000.
+      required:
+        - kind
+        - maxDistance
+        - durationMs
+      properties:
+        kind:
+          type: string
+          enum: [dash, leap]
+          description: Movement type
+          example: dash
+        maxDistance:
+          type: number
+          exclusiveMinimum: 0
+          maximum: 30
+          description: Maximum travel distance in world units
+          example: 10
+        durationMs:
+          type: integer
+          minimum: 1
+          maximum: 5000
+          description: Movement duration in milliseconds
+          example: 600
+
+    SkillWeaponVariant:
+      type: object
+      description: |
+        Per-weapon-type skill overrides (MMO-100). Omitted fields fall back to
+        the base skill. `damageMultiplier` defaults to 1.0 when omitted.
+      properties:
+        damageMultiplier:
+          type: number
+          minimum: 0
+          default: 1.0
+          description: Damage multiplier (decimal, default 1.0)
+          example: 1.0
+        timing:
+          $ref: '#/components/schemas/SkillWeaponVariantTiming'
+        range:
+          type: number
+          minimum: 0
+          description: Range override in units (>= 0)
+          example: 0
+        animationKey:
+          type: string
+          minLength: 1
+          description: Non-empty animation / VFX key for this weapon stance
+          example: vanguard_cleaving_strike_1h
+        displacement:
+          $ref: '#/components/schemas/SkillWeaponDisplacement'
+
+    SkillWeaponVariants:
+      type: object
+      additionalProperties: false
+      description: |
+        Optional 1h/2h skill variants (MMO-100). Only keys `1h` and `2h` are
+        allowed. Omitted keys and omitted fields fall back to the base skill.
+      properties:
+        '1h':
+          $ref: '#/components/schemas/SkillWeaponVariant'
+        '2h':
+          $ref: '#/components/schemas/SkillWeaponVariant'
 
     StatusDefinition:
       type: object
@@ -2644,6 +2739,21 @@ components:
           example: 99
         rarity:
           $ref: '#/components/schemas/ItemRarity'
+        weaponType:
+          $ref: '#/components/schemas/WeaponType'
+
+    WeaponType:
+      type: string
+      enum:
+        - none
+        - 1h
+        - 2h
+      default: none
+      description: |
+        Equipped weapon stance (MMO-100). Optional; omitted values default to
+        `"none"`. GET returns the stored value and does not rewrite older
+        published versions that omit this field.
+      example: none
 
     DropTableEntry:
       type: object

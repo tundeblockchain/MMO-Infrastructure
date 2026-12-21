@@ -54,6 +54,14 @@ export {
   SkillTiming,
   ResourceEffect,
   SkillCoefficients,
+  WEAPON_VARIANT_KEYS,
+  WeaponVariantKey,
+  SKILL_DISPLACEMENT_KINDS,
+  SkillDisplacementKind,
+  SkillWeaponVariantTiming,
+  SkillWeaponDisplacement,
+  SkillWeaponVariant,
+  SkillWeaponVariants,
   SkillDefinition,
 } from './skill';
 
@@ -68,6 +76,8 @@ export {
 export {
   ITEM_RARITIES,
   ItemRarity,
+  WEAPON_TYPES,
+  WeaponType,
   ItemDefinition,
 } from './item';
 

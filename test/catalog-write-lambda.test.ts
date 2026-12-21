@@ -604,6 +604,168 @@ describe('Catalog Write Lambda Handler', () => {
       expect(response.statusCode).toBe(400);
       expect(JSON.parse(response.body).error).toContain('effect');
     });
+
+    it('rejects unknown weaponVariants keys', async () => {
+      mockVerifyFirebaseIdToken.mockResolvedValueOnce(decodedToken());
+
+      const event = createMockEvent('POST', '/catalog/skill/versions', {
+        authorization: VALID_TOKEN,
+        body: {
+          data: [
+            {
+              skillId: 'vanguard_cleaving_strike',
+              weaponVariants: {
+                '1h': { animationKey: 'vanguard_cleaving_strike_1h' },
+                '3h': { animationKey: 'vanguard_cleaving_strike_3h' },
+              },
+            },
+          ],
+        },
+      });
+
+      const result = await handler(event, {} as never, {} as never);
+      const response = result as { statusCode: number; body: string };
+
+      expect(response.statusCode).toBe(400);
+      expect(JSON.parse(response.body).error).toContain('weaponVariants');
+      expect(JSON.parse(response.body).error).toContain('3h');
+    });
+
+    it('rejects negative damageMultiplier on weaponVariants', async () => {
+      mockVerifyFirebaseIdToken.mockResolvedValueOnce(decodedToken());
+
+      const event = createMockEvent('POST', '/catalog/skill/versions', {
+        authorization: VALID_TOKEN,
+        body: {
+          data: [
+            {
+              skillId: 'vanguard_cleaving_strike',
+              weaponVariants: { '1h': { damageMultiplier: -0.1 } },
+            },
+          ],
+        },
+      });
+
+      const result = await handler(event, {} as never, {} as never);
+      const response = result as { statusCode: number; body: string };
+
+      expect(response.statusCode).toBe(400);
+      expect(JSON.parse(response.body).error).toContain('damageMultiplier');
+    });
+
+    it('rejects negative timing values on weaponVariants', async () => {
+      mockVerifyFirebaseIdToken.mockResolvedValueOnce(decodedToken());
+
+      const event = createMockEvent('POST', '/catalog/skill/versions', {
+        authorization: VALID_TOKEN,
+        body: {
+          data: [
+            {
+              skillId: 'vanguard_cleaving_strike',
+              weaponVariants: { '1h': { timing: { recoveryMs: -1 } } },
+            },
+          ],
+        },
+      });
+
+      const result = await handler(event, {} as never, {} as never);
+      const response = result as { statusCode: number; body: string };
+
+      expect(response.statusCode).toBe(400);
+      expect(JSON.parse(response.body).error).toContain('recoveryMs');
+    });
+
+    it('rejects negative range on weaponVariants', async () => {
+      mockVerifyFirebaseIdToken.mockResolvedValueOnce(decodedToken());
+
+      const event = createMockEvent('POST', '/catalog/skill/versions', {
+        authorization: VALID_TOKEN,
+        body: {
+          data: [
+            {
+              skillId: 'vanguard_cleaving_strike',
+              weaponVariants: { '2h': { range: -1 } },
+            },
+          ],
+        },
+      });
+
+      const result = await handler(event, {} as never, {} as never);
+      const response = result as { statusCode: number; body: string };
+
+      expect(response.statusCode).toBe(400);
+      expect(JSON.parse(response.body).error).toContain('range');
+    });
+
+    it('rejects displacement maxDistance above 30', async () => {
+      mockVerifyFirebaseIdToken.mockResolvedValueOnce(decodedToken());
+
+      const event = createMockEvent('POST', '/catalog/skill/versions', {
+        authorization: VALID_TOKEN,
+        body: {
+          data: [
+            {
+              skillId: 'vanguard_overrun',
+              weaponVariants: {
+                '1h': {
+                  displacement: { kind: 'dash', maxDistance: 30.1, durationMs: 600 },
+                },
+              },
+            },
+          ],
+        },
+      });
+
+      const result = await handler(event, {} as never, {} as never);
+      const response = result as { statusCode: number; body: string };
+
+      expect(response.statusCode).toBe(400);
+      expect(JSON.parse(response.body).error).toContain('maxDistance');
+    });
+
+    it('rejects displacement durationMs of 0 or less', async () => {
+      mockVerifyFirebaseIdToken.mockResolvedValueOnce(decodedToken());
+
+      const event = createMockEvent('POST', '/catalog/skill/versions', {
+        authorization: VALID_TOKEN,
+        body: {
+          data: [
+            {
+              skillId: 'vanguard_overrun',
+              weaponVariants: {
+                '1h': {
+                  displacement: { kind: 'dash', maxDistance: 10, durationMs: 0 },
+                },
+              },
+            },
+          ],
+        },
+      });
+
+      const result = await handler(event, {} as never, {} as never);
+      const response = result as { statusCode: number; body: string };
+
+      expect(response.statusCode).toBe(400);
+      expect(JSON.parse(response.body).error).toContain('durationMs');
+    });
+
+    it('rejects weaponVariants that is not an object', async () => {
+      mockVerifyFirebaseIdToken.mockResolvedValueOnce(decodedToken());
+
+      const event = createMockEvent('POST', '/catalog/skill/versions', {
+        authorization: VALID_TOKEN,
+        body: {
+          data: [{ skillId: 'vanguard_cleaving_strike', weaponVariants: [] }],
+        },
+      });
+
+      const result = await handler(event, {} as never, {} as never);
+      const response = result as { statusCode: number; body: string };
+
+      expect(response.statusCode).toBe(400);
+      expect(JSON.parse(response.body).error).toContain('weaponVariants');
+      expect(JSON.parse(response.body).error).toContain('object');
+    });
   });
 
   describe('Route Handling', () => {
@@ -1117,6 +1279,103 @@ describe('Admin Publish Scenarios (MMO-11)', () => {
       expect(response.statusCode).toBe(201);
       const stored = capturedItem as { data: Array<{ effect?: string }> };
       expect(stored.data[0].effect).toBe('heal');
+    });
+
+    it('accepts skill without weaponVariants (backward compatible)', async () => {
+      let capturedItem: unknown = null;
+      ddbMock.on(PutCommand).callsFake((input) => {
+        capturedItem = input.Item;
+        return {};
+      });
+
+      const skillData = [
+        {
+          skillId: 'ranger_quickshot',
+          classId: 'ranger',
+          displayName: 'Quickshot',
+          kind: 'active',
+          resourceId: null,
+          resourceCost: 0,
+          cooldownSeconds: 5,
+          charges: 2,
+          chargeRechargeSeconds: 5,
+          castTimeSeconds: 0,
+          castableWhileMoving: true,
+          range: 30,
+          coefficients: { basePower: 1.1, scaling: [] },
+          unlockLevel: 1,
+          iconPath: 'icons/skills/ranger/quickshot.png',
+        },
+      ];
+
+      const event = createMockEvent('POST', '/catalog/skill/versions', {
+        authorization: VALID_TOKEN,
+        body: { data: skillData },
+      });
+
+      const result = await handler(event, {} as never, {} as never);
+      const response = result as { statusCode: number; body: string };
+
+      expect(response.statusCode).toBe(201);
+      const stored = capturedItem as { data: Array<{ weaponVariants?: unknown }> };
+      expect(stored.data[0].weaponVariants).toBeUndefined();
+    });
+
+    it('accepts valid weaponVariants', async () => {
+      let capturedItem: unknown = null;
+      ddbMock.on(PutCommand).callsFake((input) => {
+        capturedItem = input.Item;
+        return {};
+      });
+
+      const skillData = [
+        {
+          skillId: 'vanguard_overrun',
+          classId: 'vanguard',
+          displayName: 'Overrun',
+          kind: 'active',
+          resourceId: 'resolve',
+          resourceCost: 15,
+          cooldownSeconds: 12,
+          charges: 1,
+          chargeRechargeSeconds: 0,
+          castTimeSeconds: 0,
+          castableWhileMoving: true,
+          range: 10,
+          coefficients: { basePower: 1.3, scaling: [] },
+          unlockLevel: 40,
+          iconPath: 'icons/skills/vanguard/overrun.png',
+          weaponVariants: {
+            '1h': {
+              animationKey: 'vanguard_overrun_1h',
+              damageMultiplier: 1.0,
+              range: 10,
+              timing: { activeMs: 600 },
+              displacement: { kind: 'dash', maxDistance: 10, durationMs: 600 },
+            },
+            '2h': {
+              animationKey: 'vanguard_overrun_2h',
+              displacement: { kind: 'dash', maxDistance: 10, durationMs: 600 },
+            },
+          },
+        },
+      ];
+
+      const event = createMockEvent('POST', '/catalog/skill/versions', {
+        authorization: VALID_TOKEN,
+        body: { data: skillData },
+      });
+
+      const result = await handler(event, {} as never, {} as never);
+      const response = result as { statusCode: number; body: string };
+
+      expect(response.statusCode).toBe(201);
+      const stored = capturedItem as {
+        data: Array<{ weaponVariants?: { '1h'?: { animationKey?: string } } }>;
+      };
+      expect(stored.data[0].weaponVariants?.['1h']?.animationKey).toBe(
+        'vanguard_overrun_1h'
+      );
     });
 
     it('should accept skill with omitted effect and store it unchanged', async () => {

@@ -433,6 +433,100 @@ describe('OpenAPI spec vs seed catalogs (MMO-31)', () => {
     });
   });
 
+  describe('weaponType and weaponVariants (MMO-100)', () => {
+    const itemProps = schemas.ItemDefinition.properties as JsonSchema;
+    const skillProps = schemas.SkillDefinition.properties as JsonSchema;
+    const itemRequired = schemas.ItemDefinition.required as string[];
+    const skillRequired = schemas.SkillDefinition.required as string[];
+
+    it('declares optional weaponType enum none | 1h | 2h with default none', () => {
+      expect(itemRequired).not.toContain('weaponType');
+      expect(itemProps.weaponType).toEqual({
+        $ref: '#/components/schemas/WeaponType',
+      });
+      expect(schemas.WeaponType.enum).toEqual(['none', '1h', '2h']);
+      expect(schemas.WeaponType.default).toBe('none');
+    });
+
+    it('accepts omitted weaponType and valid enums', () => {
+      const { weaponType: _omitted, ...withoutWeaponType } = ITEMS_V1[0];
+      expectValid(validateItem!, withoutWeaponType, 'omitted weaponType');
+      expectValid(validateItem!, { ...ITEMS_V1[0], weaponType: 'none' }, 'weaponType none');
+      expectValid(validateItem!, { ...ITEMS_V1[0], weaponType: '1h' }, 'weaponType 1h');
+      expectValid(validateItem!, { ...ITEMS_V1[0], weaponType: '2h' }, 'weaponType 2h');
+    });
+
+    it('rejects unknown weaponType', () => {
+      expect(validateItem!({ ...ITEMS_V1[0], weaponType: 'dual' })).toBe(false);
+    });
+
+    it('declares optional weaponVariants with only 1h and 2h keys', () => {
+      expect(skillRequired).not.toContain('weaponVariants');
+      expect(skillProps.weaponVariants).toBeDefined();
+      expect(schemas.SkillWeaponVariants.additionalProperties).toBe(false);
+      const variantProps = schemas.SkillWeaponVariants.properties as JsonSchema;
+      expect(variantProps['1h']).toBeDefined();
+      expect(variantProps['2h']).toBeDefined();
+    });
+
+    it('accepts omitted weaponVariants and valid 1h/2h variants', () => {
+      const ranger = SKILLS_V1.find((s) => s.skillId === 'ranger_quickshot')!;
+      expect(ranger.weaponVariants).toBeUndefined();
+      expectValid(validateSkill!, ranger, 'omitted weaponVariants');
+      expectValid(
+        validateSkill!,
+        {
+          ...ranger,
+          weaponVariants: {
+            '1h': { animationKey: 'ranger_quickshot_1h', damageMultiplier: 1.0 },
+            '2h': {
+              displacement: { kind: 'dash', maxDistance: 10, durationMs: 600 },
+            },
+          },
+        },
+        'valid weaponVariants'
+      );
+    });
+
+    it('rejects unknown weaponVariants keys, negative values, maxDistance > 30, durationMs <= 0', () => {
+      const base = SKILLS_V1[0];
+      expect(
+        validateSkill!({
+          ...base,
+          weaponVariants: { '3h': { animationKey: 'nope' } },
+        })
+      ).toBe(false);
+      expect(
+        validateSkill!({
+          ...base,
+          weaponVariants: { '1h': { damageMultiplier: -1 } },
+        })
+      ).toBe(false);
+      expect(
+        validateSkill!({
+          ...base,
+          weaponVariants: { '1h': { range: -1 } },
+        })
+      ).toBe(false);
+      expect(
+        validateSkill!({
+          ...base,
+          weaponVariants: {
+            '1h': { displacement: { kind: 'dash', maxDistance: 31, durationMs: 600 } },
+          },
+        })
+      ).toBe(false);
+      expect(
+        validateSkill!({
+          ...base,
+          weaponVariants: {
+            '1h': { displacement: { kind: 'leap', maxDistance: 5, durationMs: 0 } },
+          },
+        })
+      ).toBe(false);
+    });
+  });
+
   describe('identity ids and ResourceId', () => {
     const baseClass = { ...CLASSES_V1[0] };
 

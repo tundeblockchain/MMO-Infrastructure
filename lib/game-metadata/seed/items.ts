@@ -1,8 +1,9 @@
 /**
- * Item Seed Data - MMO-83
+ * Item Seed Data - MMO-83 / MMO-100
  *
  * Small original item set for loot pickup. Names are original — not copied
- * from other games.
+ * from other games. MMO-100 adds original Vanguard 1h/2h weapons; existing
+ * items omit weaponType (defaults to 'none').
  */
 
 import { ItemDefinition } from '../models';
@@ -47,5 +48,23 @@ export const ITEMS_V1: ItemDefinition[] = [
     iconRef: 'icons/items/starwoven_core.png',
     stackSize: 1,
     rarity: 'legendary',
+  },
+  {
+    id: 'vanguard_arming_sword',
+    wireId: 6,
+    name: 'Vanguard Arming Sword',
+    iconRef: 'icons/items/vanguard_arming_sword.png',
+    stackSize: 1,
+    rarity: 'common',
+    weaponType: '1h',
+  },
+  {
+    id: 'vanguard_greatsword',
+    wireId: 7,
+    name: 'Vanguard Greatsword',
+    iconRef: 'icons/items/vanguard_greatsword.png',
+    stackSize: 1,
+    rarity: 'uncommon',
+    weaponType: '2h',
   },
 ];
