@@ -3096,7 +3096,10 @@ components:
           properties:
             globalCooldown:
               type: number
-              description: GCD in seconds
+              minimum: 0
+              description: |
+                GCD in seconds (MMO-105). Must be a finite number >= 0 when
+                present. Omitted timing / timing.globalCooldown remains valid.
               example: 0.75
             outOfCombatHpRegen:
               type: number

@@ -53,6 +53,7 @@ import { verifyFirebaseIdToken } from '../shared/auth';
 import {
   collectDropTableIds,
   collectItemIds,
+  validateCombatConstantsCatalog,
   validateDropTableCatalog,
   validateItemCatalog,
   validateItemWireIdStability,
@@ -561,11 +562,13 @@ async function validateCatalogData(
   }
 
   switch (catalogType) {
-    case 'combat-constants':
-      if (typeof data !== 'object' || Array.isArray(data)) {
-        return { ok: false, message: 'combat-constants data must be an object' };
+    case 'combat-constants': {
+      const combatError = validateCombatConstantsCatalog(data);
+      if (combatError) {
+        return { ok: false, message: combatError };
       }
       break;
+    }
 
     case 'class':
     case 'skill':

@@ -518,6 +518,32 @@ describe('Catalog Write Lambda Handler', () => {
       expect(body.error).toContain('must be an object');
     });
 
+    it('rejects negative timing.globalCooldown', async () => {
+      const event = createMockEvent('POST', '/catalog/combat-constants/versions', {
+        authorization: VALID_TOKEN,
+        body: { data: { powerScaling: {}, timing: { globalCooldown: -1 } } },
+      });
+
+      const result = await handler(event, {} as never, {} as never);
+      const response = result as { statusCode: number; body: string };
+
+      expect(response.statusCode).toBe(400);
+      expect(JSON.parse(response.body).error).toContain('timing.globalCooldown');
+    });
+
+    it('rejects non-number timing.globalCooldown', async () => {
+      const event = createMockEvent('POST', '/catalog/combat-constants/versions', {
+        authorization: VALID_TOKEN,
+        body: { data: { powerScaling: {}, timing: { globalCooldown: '0.75' } } },
+      });
+
+      const result = await handler(event, {} as never, {} as never);
+      const response = result as { statusCode: number; body: string };
+
+      expect(response.statusCode).toBe(400);
+      expect(JSON.parse(response.body).error).toContain('timing.globalCooldown');
+    });
+
     it('should validate all array-based catalog types', async () => {
       const arrayTypes = ['skill', 'status', 'element', 'resonance', 'item', 'monster', 'drop-table'];
 
@@ -1134,6 +1160,52 @@ describe('Admin Publish Scenarios (MMO-11)', () => {
       const response = result as { statusCode: number; body: string };
 
       expect(response.statusCode).toBe(201);
+    });
+
+    it('accepts constants without the field', async () => {
+      let capturedItem: unknown = null;
+      ddbMock.on(PutCommand).callsFake((input) => {
+        capturedItem = input.Item;
+        return {};
+      });
+
+      const event = createMockEvent('POST', '/catalog/combat-constants/versions', {
+        authorization: VALID_TOKEN,
+        body: { data: { powerScaling: { baseDamageMultiplier: 1.0 } } },
+      });
+
+      const result = await handler(event, {} as never, {} as never);
+      const response = result as { statusCode: number; body: string };
+
+      expect(response.statusCode).toBe(201);
+      const stored = capturedItem as { data: { timing?: { globalCooldown?: number } } };
+      expect(stored.data.timing).toBeUndefined();
+    });
+
+    it('accepts 0 and 0.75', async () => {
+      for (const globalCooldown of [0, 0.75]) {
+        ddbMock.reset();
+        mockAdminUser();
+        mockVerifyFirebaseIdToken.mockResolvedValue(decodedToken());
+        ddbMock.on(QueryCommand).resolves({ Items: [] });
+        let capturedItem: unknown = null;
+        ddbMock.on(PutCommand).callsFake((input) => {
+          capturedItem = input.Item;
+          return {};
+        });
+
+        const event = createMockEvent('POST', '/catalog/combat-constants/versions', {
+          authorization: VALID_TOKEN,
+          body: { data: { powerScaling: {}, timing: { globalCooldown } } },
+        });
+
+        const result = await handler(event, {} as never, {} as never);
+        const response = result as { statusCode: number; body: string };
+
+        expect(response.statusCode).toBe(201);
+        const stored = capturedItem as { data: { timing: { globalCooldown: number } } };
+        expect(stored.data.timing.globalCooldown).toBe(globalCooldown);
+      }
     });
   });
 

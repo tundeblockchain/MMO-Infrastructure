@@ -158,6 +158,7 @@ export interface DodgeConstants {
  * Combat timing constants.
  */
 export interface CombatTimingConstants {
+  /** Global cooldown in seconds. Single GCD source of truth (MMO-105). */
   globalCooldown: number;
   outOfCombatHpRegen: number;
   outOfCombatResourceRegen: number;
