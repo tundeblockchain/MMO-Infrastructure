@@ -566,11 +566,6 @@ describe('Seed Catalog V1 - Exact Spec Values', () => {
       expect(COMBAT_CONSTANTS_V2.pvp.globalDamageMultiplier).toBe(0.80);
       expect(COMBAT_CONSTANTS_V2.pvp.globalHealingMultiplier).toBe(0.75);
     });
-
-    it('should set top-level globalCooldown to 0.5 (MMO-105)', () => {
-      expect(COMBAT_CONSTANTS_V1.globalCooldown).toBe(0.5);
-      expect(COMBAT_CONSTANTS_V2.globalCooldown).toBe(0.5);
-    });
   });
 
   describe('Statuses and Elements - Non-Empty', () => {
@@ -863,10 +858,6 @@ describe('Combat Constants V2 - MMO-9 ZoneServer additionalConstants', () => {
 
     it('should have identical pvp', () => {
       expect(COMBAT_CONSTANTS_V2.pvp).toEqual(COMBAT_CONSTANTS_V1.pvp);
-    });
-
-    it('should have identical globalCooldown', () => {
-      expect(COMBAT_CONSTANTS_V2.globalCooldown).toBe(COMBAT_CONSTANTS_V1.globalCooldown);
     });
   });
 

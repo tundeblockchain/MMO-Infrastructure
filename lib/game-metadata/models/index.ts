@@ -34,7 +34,6 @@ export {
   StaggerConstants,
   PvPConstants,
   CombatConstants,
-  DEFAULT_GLOBAL_COOLDOWN_SECONDS,
 } from './combat-constants';
 
 // Class catalog

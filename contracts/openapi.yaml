@@ -3096,7 +3096,10 @@ components:
           properties:
             globalCooldown:
               type: number
-              description: GCD in seconds
+              minimum: 0
+              description: |
+                GCD in seconds (MMO-105). Must be a finite number >= 0 when
+                present. Omitted timing / timing.globalCooldown remains valid.
               example: 0.75
             outOfCombatHpRegen:
               type: number
@@ -3156,13 +3159,3 @@ components:
             targetRange: 30
             defaultAttackDamage: 10
             aoiRadius: 30
-        globalCooldown:
-          type: number
-          minimum: 0
-          default: 0.5
-          description: |
-            Global cooldown in seconds (MMO-105). Optional; omitted values
-            default to 0.5 on the server. Decimals are allowed. Must be >= 0
-            when present. GET returns the stored value and does not rewrite
-            older published versions that omit this field.
-          example: 0.5

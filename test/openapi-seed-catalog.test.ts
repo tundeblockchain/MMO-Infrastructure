@@ -433,43 +433,46 @@ describe('OpenAPI spec vs seed catalogs (MMO-31)', () => {
     });
   });
 
-  describe('optional globalCooldown (MMO-105)', () => {
+  describe('timing.globalCooldown (MMO-105)', () => {
     const combat = schemas.CombatConstantsData as JsonSchema;
     const required = combat.required as string[];
-    const field = (combat.properties as JsonSchema).globalCooldown as JsonSchema;
+    const timing = (combat.properties as JsonSchema).timing as JsonSchema;
+    const field = (timing.properties as JsonSchema).globalCooldown as JsonSchema;
 
-    it('declares optional globalCooldown in seconds with default 0.5', () => {
-      expect(required).not.toContain('globalCooldown');
+    function withGcd(globalCooldown: unknown) {
+      return {
+        ...COMBAT_CONSTANTS_V1,
+        timing: { ...COMBAT_CONSTANTS_V1.timing, globalCooldown },
+      };
+    }
+
+    it('declares nested timing.globalCooldown in seconds with example 0.75', () => {
+      expect(required).not.toContain('timing');
+      expect((combat.properties as JsonSchema).globalCooldown).toBeUndefined();
       expect(field.type).toBe('number');
       expect(field.minimum).toBe(0);
-      expect(field.default).toBe(0.5);
-      expect(field.example).toBe(0.5);
+      expect(field.example).toBe(0.75);
       expect(String(field.description)).toMatch(/seconds/i);
-      expect(String(field.description)).toMatch(/0\.5/);
     });
 
     it('accepts constants without the field', () => {
-      const { globalCooldown: _omitted, ...without } = COMBAT_CONSTANTS_V1;
-      expectValid(validateCombat!, without, 'omitted globalCooldown');
+      const { timing: _omitted, ...withoutTiming } = COMBAT_CONSTANTS_V1;
+      expectValid(validateCombat!, withoutTiming, 'omitted timing');
+      const { globalCooldown: _gcd, ...timingRest } = COMBAT_CONSTANTS_V1.timing;
+      expectValid(
+        validateCombat!,
+        { ...COMBAT_CONSTANTS_V1, timing: timingRest },
+        'omitted timing.globalCooldown'
+      );
     });
 
-    it('accepts 0 and 0.5', () => {
-      expectValid(
-        validateCombat!,
-        { ...COMBAT_CONSTANTS_V1, globalCooldown: 0 },
-        'globalCooldown 0'
-      );
-      expectValid(
-        validateCombat!,
-        { ...COMBAT_CONSTANTS_V1, globalCooldown: 0.5 },
-        'globalCooldown 0.5'
-      );
+    it('accepts 0 and 0.75', () => {
+      expectValid(validateCombat!, withGcd(0), 'timing.globalCooldown 0');
+      expectValid(validateCombat!, withGcd(0.75), 'timing.globalCooldown 0.75');
     });
 
     it('rejects negative', () => {
-      expect(validateCombat!({ ...COMBAT_CONSTANTS_V1, globalCooldown: -0.1 })).toBe(
-        false
-      );
+      expect(validateCombat!(withGcd(-0.1))).toBe(false);
     });
   });
 
