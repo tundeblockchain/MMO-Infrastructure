@@ -433,6 +433,46 @@ describe('OpenAPI spec vs seed catalogs (MMO-31)', () => {
     });
   });
 
+  describe('optional globalCooldown (MMO-105)', () => {
+    const combat = schemas.CombatConstantsData as JsonSchema;
+    const required = combat.required as string[];
+    const field = (combat.properties as JsonSchema).globalCooldown as JsonSchema;
+
+    it('declares optional globalCooldown in seconds with default 0.5', () => {
+      expect(required).not.toContain('globalCooldown');
+      expect(field.type).toBe('number');
+      expect(field.minimum).toBe(0);
+      expect(field.default).toBe(0.5);
+      expect(field.example).toBe(0.5);
+      expect(String(field.description)).toMatch(/seconds/i);
+      expect(String(field.description)).toMatch(/0\.5/);
+    });
+
+    it('accepts constants without the field', () => {
+      const { globalCooldown: _omitted, ...without } = COMBAT_CONSTANTS_V1;
+      expectValid(validateCombat!, without, 'omitted globalCooldown');
+    });
+
+    it('accepts 0 and 0.5', () => {
+      expectValid(
+        validateCombat!,
+        { ...COMBAT_CONSTANTS_V1, globalCooldown: 0 },
+        'globalCooldown 0'
+      );
+      expectValid(
+        validateCombat!,
+        { ...COMBAT_CONSTANTS_V1, globalCooldown: 0.5 },
+        'globalCooldown 0.5'
+      );
+    });
+
+    it('rejects negative', () => {
+      expect(validateCombat!({ ...COMBAT_CONSTANTS_V1, globalCooldown: -0.1 })).toBe(
+        false
+      );
+    });
+  });
+
   describe('weaponType and weaponVariants (MMO-100)', () => {
     const itemProps = schemas.ItemDefinition.properties as JsonSchema;
     const skillProps = schemas.SkillDefinition.properties as JsonSchema;

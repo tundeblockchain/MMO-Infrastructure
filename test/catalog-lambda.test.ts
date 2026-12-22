@@ -625,6 +625,7 @@ describe('Admin Entity Response Shapes (MMO-10)', () => {
 
       expect(data.additionalConstants).toBeDefined();
       expect(data.additionalConstants.defaultAttackRange).toBe(2.5);
+      expect(Object.prototype.hasOwnProperty.call(data, 'globalCooldown')).toBe(false);
     });
   });
 

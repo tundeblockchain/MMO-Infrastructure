@@ -518,6 +518,32 @@ describe('Catalog Write Lambda Handler', () => {
       expect(body.error).toContain('must be an object');
     });
 
+    it('rejects negative globalCooldown', async () => {
+      const event = createMockEvent('POST', '/catalog/combat-constants/versions', {
+        authorization: VALID_TOKEN,
+        body: { data: { powerScaling: {}, globalCooldown: -1 } },
+      });
+
+      const result = await handler(event, {} as never, {} as never);
+      const response = result as { statusCode: number; body: string };
+
+      expect(response.statusCode).toBe(400);
+      expect(JSON.parse(response.body).error).toContain('globalCooldown');
+    });
+
+    it('rejects non-number globalCooldown', async () => {
+      const event = createMockEvent('POST', '/catalog/combat-constants/versions', {
+        authorization: VALID_TOKEN,
+        body: { data: { powerScaling: {}, globalCooldown: '0.5' } },
+      });
+
+      const result = await handler(event, {} as never, {} as never);
+      const response = result as { statusCode: number; body: string };
+
+      expect(response.statusCode).toBe(400);
+      expect(JSON.parse(response.body).error).toContain('globalCooldown');
+    });
+
     it('should validate all array-based catalog types', async () => {
       const arrayTypes = ['skill', 'status', 'element', 'resonance', 'item', 'monster', 'drop-table'];
 
@@ -1134,6 +1160,52 @@ describe('Admin Publish Scenarios (MMO-11)', () => {
       const response = result as { statusCode: number; body: string };
 
       expect(response.statusCode).toBe(201);
+    });
+
+    it('accepts constants without the field', async () => {
+      let capturedItem: unknown = null;
+      ddbMock.on(PutCommand).callsFake((input) => {
+        capturedItem = input.Item;
+        return {};
+      });
+
+      const event = createMockEvent('POST', '/catalog/combat-constants/versions', {
+        authorization: VALID_TOKEN,
+        body: { data: { powerScaling: { baseDamageMultiplier: 1.0 } } },
+      });
+
+      const result = await handler(event, {} as never, {} as never);
+      const response = result as { statusCode: number; body: string };
+
+      expect(response.statusCode).toBe(201);
+      const stored = capturedItem as { data: { globalCooldown?: number } };
+      expect(stored.data.globalCooldown).toBeUndefined();
+    });
+
+    it('accepts 0 and 0.5', async () => {
+      for (const globalCooldown of [0, 0.5]) {
+        ddbMock.reset();
+        mockAdminUser();
+        mockVerifyFirebaseIdToken.mockResolvedValue(decodedToken());
+        ddbMock.on(QueryCommand).resolves({ Items: [] });
+        let capturedItem: unknown = null;
+        ddbMock.on(PutCommand).callsFake((input) => {
+          capturedItem = input.Item;
+          return {};
+        });
+
+        const event = createMockEvent('POST', '/catalog/combat-constants/versions', {
+          authorization: VALID_TOKEN,
+          body: { data: { powerScaling: {}, globalCooldown } },
+        });
+
+        const result = await handler(event, {} as never, {} as never);
+        const response = result as { statusCode: number; body: string };
+
+        expect(response.statusCode).toBe(201);
+        const stored = capturedItem as { data: { globalCooldown: number } };
+        expect(stored.data.globalCooldown).toBe(globalCooldown);
+      }
     });
   });
 

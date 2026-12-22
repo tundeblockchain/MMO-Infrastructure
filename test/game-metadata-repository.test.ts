@@ -718,6 +718,12 @@ describe('CombatConstants - Complete Pipeline Coefficients', () => {
     });
   });
 
+  describe('optional globalCooldown (MMO-105)', () => {
+    it('allows omitting globalCooldown on CombatConstants', () => {
+      expect(constants.globalCooldown).toBeUndefined();
+    });
+  });
+
   describe('PvP Constants', () => {
     it('should have global PvP damage and healing multipliers', () => {
       expect(constants.pvp.globalDamageMultiplier).toBe(0.80);

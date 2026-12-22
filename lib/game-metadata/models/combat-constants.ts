@@ -193,6 +193,13 @@ export interface PvPConstants {
 }
 
 /**
+ * Default global cooldown in seconds when combat-constants omit `globalCooldown`
+ * (MMO-105). Consumers apply this default; the catalog API does not rewrite
+ * published versions that omit the field.
+ */
+export const DEFAULT_GLOBAL_COOLDOWN_SECONDS = 0.5;
+
+/**
  * Complete combat constants catalog.
  * All percentages stored as decimals (150% = 1.50, 15% = 0.15).
  * Extensible via additionalConstants map for future additions.
@@ -217,4 +224,11 @@ export interface CombatConstants {
    * Allows adding new tunable values without schema changes.
    */
   additionalConstants?: Record<string, number | boolean | string>;
+  /**
+   * Global cooldown in seconds (MMO-105). Optional; omitted values default to
+   * 0.5 at the consumer. Decimals are allowed. Must be >= 0 when present.
+   * GET returns the stored value and does not rewrite older published versions
+   * that omit this field.
+   */
+  globalCooldown?: number;
 }

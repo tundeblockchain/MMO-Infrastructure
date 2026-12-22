@@ -6,6 +6,7 @@
  *
  * v1: Initial combat constants (MMO-5)
  * v2: Added additionalConstants for ZoneServer (MMO-9)
+ * MMO-105: optional top-level globalCooldown (seconds, default 0.5)
  */
 
 import { CombatConstants } from '../models';
@@ -127,6 +128,7 @@ export const COMBAT_CONSTANTS_V1: CombatConstants = {
     allocationCostBand4Cost: 4,
     allocationCostBand5Cost: 5,
   },
+  globalCooldown: 0.5,
 };
 
 /**

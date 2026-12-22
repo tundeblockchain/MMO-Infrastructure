@@ -226,6 +226,30 @@ export function validateDropTableCatalog(
   return null;
 }
 
+/**
+ * Combat-constants catalog validation - MMO-105
+ *
+ * Structural check plus optional top-level `globalCooldown`. Omitted is
+ * allowed (consumers default to 0.5 seconds). When present, the value must
+ * be a finite number >= 0. Does not rewrite the payload.
+ */
+export function validateCombatConstantsCatalog(data: unknown): string | null {
+  if (!isRecord(data)) {
+    return 'combat-constants data must be an object';
+  }
+  if (data.globalCooldown === undefined) {
+    return null;
+  }
+  if (
+    typeof data.globalCooldown !== 'number' ||
+    !Number.isFinite(data.globalCooldown) ||
+    data.globalCooldown < 0
+  ) {
+    return 'globalCooldown must be a number >= 0';
+  }
+  return null;
+}
+
 export function validateMonsterCatalog(
   data: unknown,
   dropTableIds: Set<string>
