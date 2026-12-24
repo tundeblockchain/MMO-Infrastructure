@@ -61,7 +61,7 @@ function characterItem(accountId: string) {
 function createMockEvent(
   method: string,
   path: string,
-  options?: { authorization?: string }
+  options?: { authorization?: string; body?: unknown }
 ): APIGatewayProxyEventV2 {
   return {
     version: '2.0',
@@ -71,6 +71,7 @@ function createMockEvent(
     headers: {
       ...(options?.authorization ? { authorization: options.authorization } : {}),
     },
+    body: options?.body !== undefined ? JSON.stringify(options.body) : undefined,
     requestContext: {
       accountId: '000000000000',
       apiId: 'api123',
@@ -111,6 +112,8 @@ describe('characters handler ownership (MMO-57)', () => {
     jest.clearAllMocks();
     mockVerifyGameSessionToken.mockRejectedValue(new Error('not a game jwt'));
     ddbMock.on(PutCommand).resolves({});
+    delete process.env.DEV_STARTER_INVENTORY;
+    delete process.env.STAGE_NAME;
   });
 
   it('enters the world when the JWT uid owns the character', async () => {
@@ -201,5 +204,98 @@ describe('characters handler ownership (MMO-57)', () => {
       ':pk': `ACCOUNT#${OWNER_UID}`,
       ':skPrefix': 'CHAR#',
     });
+  });
+});
+
+describe('characters create starter inventory (MMO-114)', () => {
+  beforeEach(() => {
+    ddbMock.reset();
+    jest.clearAllMocks();
+    mockVerifyGameSessionToken.mockRejectedValue(new Error('not a game jwt'));
+    mockVerifyFirebaseIdToken.mockResolvedValue(decodedFirebase(OWNER_UID));
+    ddbMock.on(GetCommand).resolves({ Item: { PK: `ACCOUNT#${OWNER_UID}`, SK: 'PROFILE' } });
+    ddbMock.on(PutCommand).resolves({});
+    jest.spyOn(console, 'info').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    delete process.env.DEV_STARTER_INVENTORY;
+    delete process.env.STAGE_NAME;
+    jest.restoreAllMocks();
+  });
+
+  function characterCreatePuts() {
+    return ddbMock.commandCalls(PutCommand).filter((call) => {
+      const sk = call.args[0].input.Item?.SK;
+      return typeof sk === 'string' && sk.startsWith('CHAR#');
+    });
+  }
+
+  it('seeds both Vanguard swords on a new non-prod character', async () => {
+    process.env.DEV_STARTER_INVENTORY = 'true';
+    process.env.STAGE_NAME = 'dev';
+
+    const result = await handler(
+      createMockEvent('POST', '/characters', {
+        authorization: 'Bearer owner-token',
+        body: { name: 'Hero' },
+      }),
+      {} as never,
+      {} as never
+    );
+    const response = result as { statusCode: number; body: string };
+    expect(response.statusCode).toBe(201);
+    const body = JSON.parse(response.body) as {
+      character: { inventory: Array<{ itemId: string; quantity: number }> };
+    };
+    expect(body.character.inventory).toEqual([
+      { itemId: 'vanguard_arming_sword', quantity: 1 },
+      { itemId: 'vanguard_greatsword', quantity: 1 },
+    ]);
+
+    const put = characterCreatePuts()[0]?.args[0].input;
+    expect(put.Item?.inventory).toEqual(body.character.inventory);
+    expect(console.info).toHaveBeenCalledWith('granted 2 dev starter items');
+    expect((console.info as jest.Mock).mock.calls.flat().join(' ')).not.toMatch(
+      /ACCOUNT#|CHAR#|firebase-|Bearer /
+    );
+  });
+
+  it('creates inventory: [] when the flag is off', async () => {
+    process.env.STAGE_NAME = 'dev';
+
+    const result = await handler(
+      createMockEvent('POST', '/characters', {
+        authorization: 'Bearer owner-token',
+        body: { name: 'Hero' },
+      }),
+      {} as never,
+      {} as never
+    );
+    const response = result as { statusCode: number; body: string };
+    expect(response.statusCode).toBe(201);
+    const body = JSON.parse(response.body) as { character: { inventory: unknown } };
+    expect(body.character.inventory).toEqual([]);
+    expect(characterCreatePuts()[0]?.args[0].input.Item?.inventory).toEqual([]);
+    expect(console.info).not.toHaveBeenCalled();
+  });
+
+  it('creates inventory: [] in prod even if the flag is set', async () => {
+    process.env.DEV_STARTER_INVENTORY = 'true';
+    process.env.STAGE_NAME = 'prod';
+
+    const result = await handler(
+      createMockEvent('POST', '/characters', {
+        authorization: 'Bearer owner-token',
+        body: { name: 'Hero' },
+      }),
+      {} as never,
+      {} as never
+    );
+    const response = result as { statusCode: number; body: string };
+    expect(response.statusCode).toBe(201);
+    const body = JSON.parse(response.body) as { character: { inventory: unknown } };
+    expect(body.character.inventory).toEqual([]);
+    expect(console.info).not.toHaveBeenCalled();
   });
 });

@@ -8,6 +8,7 @@ import * as logs from 'aws-cdk-lib/aws-logs';
 import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
 import { Construct } from 'constructs';
 import * as path from 'path';
+import { cdkDevStarterInventoryValue, DEV_STARTER_INVENTORY_ENV } from './dev-starter-inventory';
 
 export interface ApiStackProps extends cdk.StackProps {
   readonly stageName: string;
@@ -95,6 +96,13 @@ export class ApiStack extends cdk.Stack {
       description:
         'GET /characters/{id} (JWT or internal key); PUT is ZoneServer X-Internal-Api-Key only',
     });
+
+    // MMO-114: starter swords for equip testing. Omitted on prod by construction.
+    const devStarterInventory = cdkDevStarterInventoryValue(props.stageName);
+    if (devStarterInventory !== undefined) {
+      charactersFn.addEnvironment(DEV_STARTER_INVENTORY_ENV, devStarterInventory);
+      charactersSaveFn.addEnvironment(DEV_STARTER_INVENTORY_ENV, devStarterInventory);
+    }
 
     const catalogFn = createLambda('CatalogFn', {
       functionName: `${prefix}-catalog`,

@@ -49,6 +49,19 @@ Unity build config must use the **same** string for `zoneConnectionKey`.
 Do not hard-code `"ZONE_SECRET"`. Full steps:
 [ZoneServer connect key](zoneserver-connect-key.md).
 
+## Dev starter inventory (MMO-114)
+
+Dev (and any non-prod stage) grants both Vanguard swords on character create
+and on the next character load (`GET /characters/{id}` / enter-world). Prod
+does not set `DEV_STARTER_INVENTORY` and never grants, even if the flag is
+set by mistake.
+
+Existing-character backfill (after a **dev deploy**): idempotent. Adds only
+a missing starter sword, does not duplicate, and is a no-op when both are
+already present. No script and no table edit. When it grants, logs one line
+`granted N dev starter items` (no character ids, account ids, or tokens). A
+no-op does not log.
+
 ## Internal save API key
 
 - Secret name: `mmo-{stage}/internal-save-api-key`

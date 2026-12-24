@@ -52,7 +52,7 @@ without the uniqueness check that create uses.
 | Secret name | `mmo-{stage}/internal-save-api-key` |
 | JSON field | `apiKey` |
 | Header | `X-Internal-Api-Key: <apiKey>` |
-| Load | `GET /characters/{characterId}?accountId={ticket uid}` |
+| Load | `GET /characters/{characterId}?accountId={ticket uid}` (non-prod may persist missing starter swords; MMO-114) |
 | Save | `PUT /characters/{characterId}` with JSON body; `accountId` = ticket uid |
 | PUT 200 | `{ "character": { ... } }` — `accountId` is the stored owner |
 | GET 200 | `{ "character": { ... } }` |
