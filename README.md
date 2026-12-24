@@ -222,8 +222,15 @@ grants any missing starter sword and persists the result:
 - Trigger: `GET /characters/{id}` (ZoneServer handshake) and enter-world.
 - Adds only a missing starter sword (`quantity: 1`). Other items are not
   removed or changed.
+- **Dropped swords return:** if a starter sword is dropped or removed in
+  dev, the next load grants it again. That is by design.
 - **Idempotent:** if both swords are already present, the load is a no-op
   (no write, no duplicate stacks). Re-loading after a grant is also a no-op.
+- **Concurrent saves:** the backfill writes only `inventory` and `updatedAt`,
+  and only if `updatedAt` still matches the row it read. A ZoneServer save
+  that lands in between wins; the backfill re-reads once and retries the
+  merge. A second conflict skips the grant for that load and returns the
+  latest record (never a 500, never a full-record overwrite).
 - **Non-prod only:** skipped when `STAGE_NAME=prod` or the env flag is unset.
   Prod Lambdas do not receive `DEV_STARTER_INVENTORY`.
 - **Logging:** when something is granted, one line `granted N dev starter items`.
