@@ -1,9 +1,10 @@
-import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
+import { ConditionalCheckFailedException, DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import {
   DynamoDBDocumentClient,
   GetCommand,
   PutCommand,
   QueryCommand,
+  UpdateCommand,
 } from '@aws-sdk/lib-dynamodb';
 import {
   initialInventoryForNewCharacter,
@@ -15,6 +16,7 @@ import {
   CharacterRecord,
   CharacterSummary,
   DEFAULT_CHARACTER_STATS,
+  InventoryEntry,
   normalizeInventory,
 } from './models';
 import { randomUUID } from 'crypto';
@@ -122,7 +124,19 @@ export async function createCharacter(accountId: string, name: string): Promise<
   return record;
 }
 
-export async function getCharacter(
+function itemToCharacter(item: Record<string, unknown>): CharacterRecord {
+  const record = item as unknown as CharacterRecord;
+  return {
+    ...record,
+    inventory: normalizeInventory(record.inventory),
+  };
+}
+
+/**
+ * Strongly consistent load so a just-committed ZoneServer save is visible
+ * before the non-prod starter-inventory backfill decides what to write.
+ */
+async function loadCharacter(
   accountId: string,
   characterId: string
 ): Promise<CharacterRecord | null> {
@@ -133,6 +147,7 @@ export async function getCharacter(
         PK: accountPk(accountId),
         SK: characterSk(characterId),
       },
+      ConsistentRead: true,
     })
   );
 
@@ -140,23 +155,95 @@ export async function getCharacter(
     return null;
   }
 
-  const record = result.Item as CharacterRecord;
+  const record = itemToCharacter(result.Item as Record<string, unknown>);
   // Defense in depth: stored accountId must match the uid used as PK.
   if (record.accountId !== accountId) {
     return null;
   }
+  return record;
+}
 
-  const loaded: CharacterRecord = {
-    ...record,
-    inventory: normalizeInventory(record.inventory),
-  };
-
+export async function getCharacter(
+  accountId: string,
+  characterId: string
+): Promise<CharacterRecord | null> {
+  const loaded = await loadCharacter(accountId, characterId);
+  if (!loaded) {
+    return null;
+  }
   return backfillDevStarterInventory(loaded);
+}
+
+function isConditionalCheckFailed(err: unknown): boolean {
+  return (
+    err instanceof ConditionalCheckFailedException ||
+    (!!err &&
+      typeof err === 'object' &&
+      'name' in err &&
+      (err as { name?: string }).name === 'ConditionalCheckFailedException')
+  );
+}
+
+/**
+ * SET only inventory + updatedAt, and only if updatedAt still matches the
+ * snapshot we read. A concurrent ZoneServer save changes updatedAt and wins.
+ */
+async function tryWriteStarterInventory(
+  character: CharacterRecord,
+  inventory: InventoryEntry[]
+): Promise<CharacterRecord | 'conflict'> {
+  const now = new Date().toISOString();
+  const expectedUpdatedAt = character.updatedAt;
+  const hasUpdatedAt =
+    typeof expectedUpdatedAt === 'string' && expectedUpdatedAt.length > 0;
+
+  try {
+    const result = await client.send(
+      new UpdateCommand({
+        TableName: getTableName(),
+        Key: {
+          PK: accountPk(character.accountId),
+          SK: characterSk(character.characterId),
+        },
+        UpdateExpression: 'SET #inventory = :inventory, #updatedAt = :updatedAt',
+        ConditionExpression: hasUpdatedAt
+          ? 'attribute_exists(PK) AND attribute_exists(SK) AND accountId = :uid AND #updatedAt = :expectedUpdatedAt'
+          : 'attribute_exists(PK) AND attribute_exists(SK) AND accountId = :uid AND attribute_not_exists(#updatedAt)',
+        ExpressionAttributeNames: {
+          '#inventory': 'inventory',
+          '#updatedAt': 'updatedAt',
+        },
+        ExpressionAttributeValues: {
+          ':inventory': inventory,
+          ':updatedAt': now,
+          ':uid': character.accountId,
+          ...(hasUpdatedAt ? { ':expectedUpdatedAt': expectedUpdatedAt } : {}),
+        },
+        ReturnValues: 'ALL_NEW',
+      })
+    );
+
+    const attrs = result.Attributes as Record<string, unknown> | undefined;
+    if (attrs) {
+      return itemToCharacter(attrs);
+    }
+    return { ...character, inventory, updatedAt: now };
+  } catch (err) {
+    if (isConditionalCheckFailed(err)) {
+      return 'conflict';
+    }
+    throw err;
+  }
 }
 
 /**
  * ZoneServer handshake loads the character via GET. In non-prod, persist any
  * missing starter swords so existing characters can equip without a DB edit.
+ *
+ * The write is a conditional UpdateItem (inventory + updatedAt only). If a
+ * save lands in between, we re-read once and retry the merge against the
+ * fresh inventory. A second conflict skips the grant and returns the latest
+ * record — never a 500, never a full-record overwrite.
  */
 async function backfillDevStarterInventory(
   character: CharacterRecord
@@ -165,17 +252,35 @@ async function backfillDevStarterInventory(
     return character;
   }
 
-  const { inventory, granted } = mergeDevStarterInventory(character.inventory);
-  if (granted === 0) {
+  const first = mergeDevStarterInventory(character.inventory);
+  if (first.granted === 0) {
     return character;
   }
 
-  const updated = await saveCharacter(
-    { ...character, inventory },
-    character.accountId
-  );
-  logDevStarterGrant(granted);
-  return updated;
+  const firstWrite = await tryWriteStarterInventory(character, first.inventory);
+  if (firstWrite !== 'conflict') {
+    logDevStarterGrant(first.granted);
+    return firstWrite;
+  }
+
+  const retrySource = await loadCharacter(character.accountId, character.characterId);
+  if (!retrySource) {
+    return character;
+  }
+
+  const second = mergeDevStarterInventory(retrySource.inventory);
+  if (second.granted === 0) {
+    return retrySource;
+  }
+
+  const secondWrite = await tryWriteStarterInventory(retrySource, second.inventory);
+  if (secondWrite !== 'conflict') {
+    logDevStarterGrant(second.granted);
+    return secondWrite;
+  }
+
+  const freshest = await loadCharacter(character.accountId, character.characterId);
+  return freshest ?? retrySource;
 }
 
 /**
@@ -220,12 +325,7 @@ export async function saveCharacter(
       })
     );
   } catch (err: unknown) {
-    if (
-      err &&
-      typeof err === 'object' &&
-      'name' in err &&
-      (err as { name?: string }).name === 'ConditionalCheckFailedException'
-    ) {
+    if (isConditionalCheckFailed(err)) {
       throw new CharacterOwnershipError();
     }
     throw err;

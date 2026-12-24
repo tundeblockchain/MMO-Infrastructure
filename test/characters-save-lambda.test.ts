@@ -11,6 +11,7 @@ import {
   DynamoDBDocumentClient,
   GetCommand,
   PutCommand,
+  UpdateCommand,
 } from '@aws-sdk/lib-dynamodb';
 import { ConditionalCheckFailedException } from '@aws-sdk/client-dynamodb';
 import { GetSecretValueCommand, SecretsManagerClient } from '@aws-sdk/client-secrets-manager';
@@ -178,6 +179,51 @@ function installInMemoryStore(initialItems: Array<Record<string, unknown>>): Map
     }
     store.set(storeKey(pk, sk), { ...(input.Item as Record<string, unknown>) });
     return {};
+  });
+
+  ddbMock.on(UpdateCommand).callsFake((input) => {
+    const pk = input.Key?.PK as string;
+    const sk = input.Key?.SK as string;
+    const existing = store.get(storeKey(pk, sk));
+    const condition = input.ConditionExpression ?? '';
+    const values = input.ExpressionAttributeValues ?? {};
+    if (condition.includes('attribute_exists') && !existing) {
+      throw new ConditionalCheckFailedException({
+        message: 'The conditional request failed',
+        $metadata: {},
+      });
+    }
+    if (condition.includes('accountId = :uid') && existing?.accountId !== values[':uid']) {
+      throw new ConditionalCheckFailedException({
+        message: 'The conditional request failed',
+        $metadata: {},
+      });
+    }
+    if (condition.includes('#updatedAt = :expectedUpdatedAt')) {
+      if (existing?.updatedAt !== values[':expectedUpdatedAt']) {
+        throw new ConditionalCheckFailedException({
+          message: 'The conditional request failed',
+          $metadata: {},
+        });
+      }
+    }
+    if (condition.includes('attribute_not_exists(#updatedAt)')) {
+      if (existing && existing.updatedAt !== undefined && existing.updatedAt !== null) {
+        throw new ConditionalCheckFailedException({
+          message: 'The conditional request failed',
+          $metadata: {},
+        });
+      }
+    }
+    const next = { ...(existing ?? {}) };
+    if (':inventory' in values) {
+      next.inventory = values[':inventory'];
+    }
+    if (':updatedAt' in values) {
+      next.updatedAt = values[':updatedAt'];
+    }
+    store.set(storeKey(pk, sk), next);
+    return { Attributes: { ...next } };
   });
 
   return store;
@@ -869,7 +915,15 @@ describe('dev starter inventory backfill on GET (MMO-114)', () => {
 
     const stored = store.get(storeKey(`ACCOUNT#${OWNER_UID}`, `CHAR#${CHARACTER_ID}`));
     expect(stored?.inventory).toEqual(character.inventory);
-    expect(ddbMock.commandCalls(PutCommand)).toHaveLength(1);
+    expect(ddbMock.commandCalls(PutCommand)).toHaveLength(0);
+    expect(ddbMock.commandCalls(UpdateCommand)).toHaveLength(1);
+    const update = ddbMock.commandCalls(UpdateCommand)[0]?.args[0].input;
+    expect(update.UpdateExpression).toContain('#inventory');
+    expect(update.ConditionExpression).toContain('#updatedAt = :expectedUpdatedAt');
+    expect(update.ExpressionAttributeValues?.[':expectedUpdatedAt']).toBe(
+      '2024-01-01T00:00:00.000Z'
+    );
+    expect(ddbMock.commandCalls(GetCommand)[0]?.args[0].input.ConsistentRead).toBe(true);
     expect(console.info).toHaveBeenCalledWith('granted 2 dev starter items');
   });
 
@@ -901,7 +955,8 @@ describe('dev starter inventory backfill on GET (MMO-114)', () => {
     expect(store.get(storeKey(`ACCOUNT#${OWNER_UID}`, `CHAR#${CHARACTER_ID}`))?.inventory).toEqual(
       inventory
     );
-    expect(ddbMock.commandCalls(PutCommand)).toHaveLength(1);
+    expect(ddbMock.commandCalls(PutCommand)).toHaveLength(0);
+    expect(ddbMock.commandCalls(UpdateCommand)).toHaveLength(1);
     expect(console.info).not.toHaveBeenCalled();
   });
 
@@ -915,9 +970,127 @@ describe('dev starter inventory backfill on GET (MMO-114)', () => {
     expect(response.statusCode).toBe(200);
     expect((response.body.character as { inventory: unknown }).inventory).toEqual([]);
     expect(ddbMock.commandCalls(PutCommand)).toHaveLength(0);
+    expect(ddbMock.commandCalls(UpdateCommand)).toHaveLength(0);
     expect(store.get(storeKey(`ACCOUNT#${OWNER_UID}`, `CHAR#${CHARACTER_ID}`))?.inventory).toEqual(
       []
     );
+    expect(console.info).not.toHaveBeenCalled();
+  });
+
+  it('retries the merge when a save lands between backfill read and write', async () => {
+    process.env.DEV_STARTER_INVENTORY = 'true';
+    process.env.STAGE_NAME = 'dev';
+    const original = characterItem(OWNER_UID, {
+      hp: 80,
+      money: 10,
+      inventory: [],
+      updatedAt: '2024-01-01T00:00:00.000Z',
+    });
+    const concurrentSave = {
+      ...original,
+      hp: 55,
+      money: 99,
+      x: 12,
+      inventory: [{ itemId: 'iron_shard', quantity: 4 }],
+      updatedAt: '2024-01-01T00:00:01.000Z',
+    };
+    const store = installInMemoryStore([original]);
+    const charKey = storeKey(`ACCOUNT#${OWNER_UID}`, `CHAR#${CHARACTER_ID}`);
+    let characterGets = 0;
+    ddbMock.on(GetCommand).callsFake((input) => {
+      const item = store.get(storeKey(input.Key.PK as string, input.Key.SK as string));
+      if (input.Key.SK === `CHAR#${CHARACTER_ID}`) {
+        characterGets += 1;
+        if (characterGets === 1) {
+          const snapshot = item ? { ...item } : undefined;
+          store.set(charKey, { ...concurrentSave });
+          return { Item: snapshot };
+        }
+      }
+      return { Item: item ? { ...item } : undefined };
+    });
+
+    const response = parseResponse(await getOwnedCharacter());
+    expect(response.statusCode).toBe(200);
+    const character = response.body.character as {
+      hp: number;
+      money: number;
+      x: number;
+      inventory: Array<{ itemId: string; quantity: number }>;
+    };
+    expect(character.hp).toBe(55);
+    expect(character.money).toBe(99);
+    expect(character.x).toBe(12);
+    expect(character.inventory).toEqual([
+      { itemId: 'iron_shard', quantity: 4 },
+      { itemId: 'vanguard_arming_sword', quantity: 1 },
+      { itemId: 'vanguard_greatsword', quantity: 1 },
+    ]);
+
+    const stored = store.get(charKey);
+    expect(stored?.hp).toBe(55);
+    expect(stored?.money).toBe(99);
+    expect(stored?.inventory).toEqual(character.inventory);
+    expect(ddbMock.commandCalls(PutCommand)).toHaveLength(0);
+    expect(ddbMock.commandCalls(UpdateCommand)).toHaveLength(2);
+    expect(console.info).toHaveBeenCalledWith('granted 2 dev starter items');
+    expect((console.info as jest.Mock).mock.calls.flat().join(' ')).not.toMatch(
+      /ACCOUNT#|CHAR#|firebase-|Bearer /
+    );
+  });
+
+  it('skips the grant and returns the freshest record after a second lost race', async () => {
+    process.env.DEV_STARTER_INVENTORY = 'true';
+    process.env.STAGE_NAME = 'dev';
+    const original = characterItem(OWNER_UID, {
+      hp: 80,
+      inventory: [],
+      updatedAt: '2024-01-01T00:00:00.000Z',
+    });
+    const afterFirstSave = {
+      ...original,
+      hp: 40,
+      inventory: [{ itemId: 'iron_shard', quantity: 1 }],
+      updatedAt: '2024-01-01T00:00:01.000Z',
+    };
+    const afterSecondSave = {
+      ...afterFirstSave,
+      hp: 25,
+      money: 7,
+      inventory: [{ itemId: 'copper_coil', quantity: 2 }],
+      updatedAt: '2024-01-01T00:00:02.000Z',
+    };
+    const store = installInMemoryStore([original]);
+    const charKey = storeKey(`ACCOUNT#${OWNER_UID}`, `CHAR#${CHARACTER_ID}`);
+    let characterGets = 0;
+    ddbMock.on(GetCommand).callsFake((input) => {
+      const item = store.get(storeKey(input.Key.PK as string, input.Key.SK as string));
+      if (input.Key.SK === `CHAR#${CHARACTER_ID}`) {
+        characterGets += 1;
+        const snapshot = item ? { ...item } : undefined;
+        if (characterGets === 1) {
+          store.set(charKey, { ...afterFirstSave });
+        } else if (characterGets === 2) {
+          store.set(charKey, { ...afterSecondSave });
+        }
+        return { Item: snapshot };
+      }
+      return { Item: item ? { ...item } : undefined };
+    });
+
+    const response = parseResponse(await getOwnedCharacter());
+    expect(response.statusCode).toBe(200);
+    const character = response.body.character as {
+      hp: number;
+      money: number;
+      inventory: Array<{ itemId: string; quantity: number }>;
+    };
+    expect(character.hp).toBe(25);
+    expect(character.money).toBe(7);
+    expect(character.inventory).toEqual([{ itemId: 'copper_coil', quantity: 2 }]);
+    expect(store.get(charKey)?.hp).toBe(25);
+    expect(store.get(charKey)?.inventory).toEqual([{ itemId: 'copper_coil', quantity: 2 }]);
+    expect(ddbMock.commandCalls(UpdateCommand)).toHaveLength(2);
     expect(console.info).not.toHaveBeenCalled();
   });
 });

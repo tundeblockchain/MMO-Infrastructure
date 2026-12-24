@@ -58,9 +58,11 @@ set by mistake.
 
 Existing-character backfill (after a **dev deploy**): idempotent. Adds only
 a missing starter sword, does not duplicate, and is a no-op when both are
-already present. No script and no table edit. When it grants, logs one line
-`granted N dev starter items` (no character ids, account ids, or tokens). A
-no-op does not log.
+already present. A starter sword dropped or removed in dev is granted again
+on the next load (by design). The write is a conditional inventory update
+so a concurrent ZoneServer save is not overwritten. No script and no table
+edit. When it grants, logs one line `granted N dev starter items` (no
+character ids, account ids, or tokens). A no-op does not log.
 
 ## Internal save API key
 
