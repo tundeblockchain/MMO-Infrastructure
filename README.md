@@ -183,7 +183,7 @@ After the Dev stage deploys, note CloudFormation outputs:
 | POST | `/auth/session` | Firebase ID token (Bearer or body) | Issue short-lived ZoneServer **`ticket`** (not `gameSessionToken`). UsersTable row required; 403 `NO_PROFILE` → `/users/me`; 403 `BANNED` if `banned: true` |
 | GET | `/characters` | Firebase or game JWT | List characters for the token uid |
 | POST | `/characters` | Firebase or game JWT | Create character `{ "name": "..." }` |
-| GET | `/characters/{id}` | Firebase/game JWT **or** `X-Internal-Api-Key` | Load one owned character. S2S: `?accountId={ticket uid}`. **403** if not owned |
+| GET | `/characters/{id}` | Firebase/game JWT **or** `X-Internal-Api-Key` | Load one owned character. S2S: `?accountId={ticket uid}`. **403** if not owned. Non-prod: may grant missing starter swords (MMO-114) |
 | POST | `/characters/{id}/enter` | Game or Firebase JWT | Enter world + scoped JWT + zone host. **404** if missing or not owned |
 | PUT | `/characters/{id}` | `X-Internal-Api-Key` only | ZoneServer save. Body `accountId` = ticket uid. Name is immutable. **401** if a player JWT is used. **403** if not owned |
 | GET | `/catalog/versions/latest` | None | Get latest published version per catalog type |
@@ -201,6 +201,25 @@ After the Dev stage deploys, note CloudFormation outputs:
 - **[Operator runbook](docs/runbook.md)** — Post-deploy secrets, local ZoneServer env, future task-role grant
 - **[Character ownership](docs/character-ownership.md)** — MMO-57 GET/PUT `/characters/{id}` uid rule. PUT is ZoneServer-only (player JWT → **401**). Name is immutable on PUT.
 - **[OpenAPI Specification](contracts/openapi.yaml)** — Complete request/response schemas
+
+## Dev starter inventory (MMO-114)
+
+Non-prod stages (currently **dev**; any stage name other than `prod`) set
+`DEV_STARTER_INVENTORY=true` on the characters and characters-save Lambdas.
+The **prod** stage does not set this variable. Runtime also refuses the grant
+when `STAGE_NAME=prod`.
+
+When the flag is on:
+
+- **New characters** are created with one `vanguard_arming_sword` (catalog
+  wireId 6) and one `vanguard_greatsword` (catalog wireId 7).
+- **Existing characters** are backfilled on load: `GET /characters/{id}`
+  (ZoneServer handshake) and enter-world persist any missing starter sword.
+  Other items are left unchanged. A second load is a no-op (no duplicate).
+
+Production starting inventory stays empty (`inventory: []` in
+`lambdas/shared/models.ts`). A **dev stage deploy** is required before this
+takes effect. There is no manual DynamoDB edit and no grant script.
 
 ## Local development
 

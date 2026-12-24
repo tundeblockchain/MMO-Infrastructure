@@ -213,6 +213,8 @@ describe('MMO-57 characters-save ownership', () => {
     mockVerifyGameSessionToken.mockReset();
     process.env.INTERNAL_SAVE_API_SECRET_ARN = TEST_SECRET_ID;
     delete process.env.INTERNAL_SAVE_API_KEY_CACHE_TTL_MS;
+    delete process.env.DEV_STARTER_INVENTORY;
+    delete process.env.STAGE_NAME;
     mockInternalSaveSecret();
     mockVerifyGameSessionToken.mockRejectedValue(new Error('not a game jwt'));
     mockVerifyFirebaseIdToken.mockRejectedValue(new Error('not a firebase token'));
@@ -809,5 +811,113 @@ describe('Character inventory (MMO-83)', () => {
     );
     expect(parseResponse(oversized).statusCode).toBe(400);
     expect(parseResponse(oversized).body.error).toContain(String(MAX_INVENTORY_ENTRIES));
+  });
+});
+
+describe('dev starter inventory backfill on GET (MMO-114)', () => {
+  beforeAll(() => {
+    process.env.TABLE_NAME = TABLE_NAME;
+    process.env.INTERNAL_SAVE_API_SECRET_ARN = TEST_SECRET_ID;
+  });
+
+  beforeEach(() => {
+    ddbMock.reset();
+    secretsMock.reset();
+    resetInternalSaveApiKeyCache();
+    jest.clearAllMocks();
+    mockVerifyFirebaseIdToken.mockReset();
+    mockVerifyGameSessionToken.mockReset();
+    process.env.INTERNAL_SAVE_API_SECRET_ARN = TEST_SECRET_ID;
+    mockInternalSaveSecret();
+    mockVerifyGameSessionToken.mockRejectedValue(new Error('not a game jwt'));
+    mockVerifyFirebaseIdToken.mockRejectedValue(new Error('not a firebase token'));
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    jest.spyOn(console, 'info').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    delete process.env.DEV_STARTER_INVENTORY;
+    delete process.env.STAGE_NAME;
+    jest.restoreAllMocks();
+  });
+
+  async function getOwnedCharacter() {
+    return handler(
+      createMockEvent('GET', {
+        headers: { 'x-internal-api-key': INTERNAL_KEY },
+        query: { accountId: OWNER_UID },
+      }),
+      {} as never,
+      {} as never
+    );
+  }
+
+  it('persists both missing swords on ZoneServer GET in non-prod', async () => {
+    process.env.DEV_STARTER_INVENTORY = 'true';
+    process.env.STAGE_NAME = 'dev';
+    const store = installInMemoryStore([characterItem(OWNER_UID, { inventory: [] })]);
+
+    const response = parseResponse(await getOwnedCharacter());
+    expect(response.statusCode).toBe(200);
+    const character = response.body.character as {
+      inventory: Array<{ itemId: string; quantity: number }>;
+    };
+    expect(character.inventory).toEqual([
+      { itemId: 'vanguard_arming_sword', quantity: 1 },
+      { itemId: 'vanguard_greatsword', quantity: 1 },
+    ]);
+
+    const stored = store.get(storeKey(`ACCOUNT#${OWNER_UID}`, `CHAR#${CHARACTER_ID}`));
+    expect(stored?.inventory).toEqual(character.inventory);
+    expect(ddbMock.commandCalls(PutCommand)).toHaveLength(1);
+    expect(console.info).toHaveBeenCalledWith('granted 2 dev starter items');
+  });
+
+  it('adds only the missing sword and does not duplicate on a second GET', async () => {
+    process.env.DEV_STARTER_INVENTORY = 'true';
+    process.env.STAGE_NAME = 'dev';
+    const store = installInMemoryStore([
+      characterItem(OWNER_UID, {
+        inventory: [
+          { itemId: 'iron_shard', quantity: 4 },
+          { itemId: 'vanguard_arming_sword', quantity: 1 },
+        ],
+      }),
+    ]);
+
+    const first = parseResponse(await getOwnedCharacter());
+    expect(first.statusCode).toBe(200);
+    const inventory = (first.body.character as { inventory: unknown }).inventory;
+    expect(inventory).toEqual([
+      { itemId: 'iron_shard', quantity: 4 },
+      { itemId: 'vanguard_arming_sword', quantity: 1 },
+      { itemId: 'vanguard_greatsword', quantity: 1 },
+    ]);
+    expect(console.info).toHaveBeenCalledWith('granted 1 dev starter items');
+
+    jest.mocked(console.info).mockClear();
+    const second = parseResponse(await getOwnedCharacter());
+    expect((second.body.character as { inventory: unknown }).inventory).toEqual(inventory);
+    expect(store.get(storeKey(`ACCOUNT#${OWNER_UID}`, `CHAR#${CHARACTER_ID}`))?.inventory).toEqual(
+      inventory
+    );
+    expect(ddbMock.commandCalls(PutCommand)).toHaveLength(1);
+    expect(console.info).not.toHaveBeenCalled();
+  });
+
+  it('does nothing in prod even if the flag is set', async () => {
+    process.env.DEV_STARTER_INVENTORY = 'true';
+    process.env.STAGE_NAME = 'prod';
+    const original = characterItem(OWNER_UID, { inventory: [] });
+    const store = installInMemoryStore([original]);
+
+    const response = parseResponse(await getOwnedCharacter());
+    expect(response.statusCode).toBe(200);
+    expect((response.body.character as { inventory: unknown }).inventory).toEqual([]);
+    expect(ddbMock.commandCalls(PutCommand)).toHaveLength(0);
+    expect(store.get(storeKey(`ACCOUNT#${OWNER_UID}`, `CHAR#${CHARACTER_ID}`))?.inventory).toEqual(
+      []
+    );
+    expect(console.info).not.toHaveBeenCalled();
   });
 });

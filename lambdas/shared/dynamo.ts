@@ -6,6 +6,12 @@ import {
   QueryCommand,
 } from '@aws-sdk/lib-dynamodb';
 import {
+  initialInventoryForNewCharacter,
+  isDevStarterInventoryEnabled,
+  logDevStarterGrant,
+  mergeDevStarterInventory,
+} from './dev-starter-inventory';
+import {
   CharacterRecord,
   CharacterSummary,
   DEFAULT_CHARACTER_STATS,
@@ -87,12 +93,13 @@ export async function createCharacter(accountId: string, name: string): Promise<
   const characterId = randomUUID();
   const now = new Date().toISOString();
 
+  const inventory = initialInventoryForNewCharacter();
   const record: CharacterRecord = {
     characterId,
     accountId,
     name,
     ...DEFAULT_CHARACTER_STATS,
-    inventory: [],
+    inventory,
     createdAt: now,
     updatedAt: now,
   };
@@ -111,6 +118,7 @@ export async function createCharacter(accountId: string, name: string): Promise<
     })
   );
 
+  logDevStarterGrant(inventory.length);
   return record;
 }
 
@@ -138,10 +146,36 @@ export async function getCharacter(
     return null;
   }
 
-  return {
+  const loaded: CharacterRecord = {
     ...record,
     inventory: normalizeInventory(record.inventory),
   };
+
+  return backfillDevStarterInventory(loaded);
+}
+
+/**
+ * ZoneServer handshake loads the character via GET. In non-prod, persist any
+ * missing starter swords so existing characters can equip without a DB edit.
+ */
+async function backfillDevStarterInventory(
+  character: CharacterRecord
+): Promise<CharacterRecord> {
+  if (!isDevStarterInventoryEnabled()) {
+    return character;
+  }
+
+  const { inventory, granted } = mergeDevStarterInventory(character.inventory);
+  if (granted === 0) {
+    return character;
+  }
+
+  const updated = await saveCharacter(
+    { ...character, inventory },
+    character.accountId
+  );
+  logDevStarterGrant(granted);
+  return updated;
 }
 
 /**
