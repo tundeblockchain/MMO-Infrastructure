@@ -207,19 +207,30 @@ After the Dev stage deploys, note CloudFormation outputs:
 Non-prod stages (currently **dev**; any stage name other than `prod`) set
 `DEV_STARTER_INVENTORY=true` on the characters and characters-save Lambdas.
 The **prod** stage does not set this variable. Runtime also refuses the grant
-when `STAGE_NAME=prod`.
+when `STAGE_NAME=prod`, so production inventory is never touched.
 
-When the flag is on:
+When the flag is on, **new characters** are created with one
+`vanguard_arming_sword` (catalog wireId 6) and one `vanguard_greatsword`
+(catalog wireId 7). Production starting inventory stays empty (`inventory: []`
+in `lambdas/shared/models.ts`).
 
-- **New characters** are created with one `vanguard_arming_sword` (catalog
-  wireId 6) and one `vanguard_greatsword` (catalog wireId 7).
-- **Existing characters** are backfilled on load: `GET /characters/{id}`
-  (ZoneServer handshake) and enter-world persist any missing starter sword.
-  Other items are left unchanged. A second load is a no-op (no duplicate).
+### Existing-character backfill
 
-Production starting inventory stays empty (`inventory: []` in
-`lambdas/shared/models.ts`). A **dev stage deploy** is required before this
-takes effect. There is no manual DynamoDB edit and no grant script.
+After a **dev stage deploy**, the next character load in a non-prod stage
+grants any missing starter sword and persists the result:
+
+- Trigger: `GET /characters/{id}` (ZoneServer handshake) and enter-world.
+- Adds only a missing starter sword (`quantity: 1`). Other items are not
+  removed or changed.
+- **Idempotent:** if both swords are already present, the load is a no-op
+  (no write, no duplicate stacks). Re-loading after a grant is also a no-op.
+- **Non-prod only:** skipped when `STAGE_NAME=prod` or the env flag is unset.
+  Prod Lambdas do not receive `DEV_STARTER_INVENTORY`.
+- **Logging:** when something is granted, one line `granted N dev starter items`.
+  No character ids, account ids, tokens, or other PII. A no-op does not log.
+
+There is no grant script and no manual DynamoDB edit. A deploy to the
+**dev** stage is required before this takes effect.
 
 ## Local development
 

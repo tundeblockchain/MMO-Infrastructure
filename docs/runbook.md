@@ -53,10 +53,14 @@ Do not hard-code `"ZONE_SECRET"`. Full steps:
 
 Dev (and any non-prod stage) grants both Vanguard swords on character create
 and on the next character load (`GET /characters/{id}` / enter-world). Prod
-does not set `DEV_STARTER_INVENTORY` and does not grant. Existing dev
-characters pick up missing swords automatically after a **dev deploy**; no
-script and no table edit. Logs a single line `granted N dev starter items`
-(no character or account ids).
+does not set `DEV_STARTER_INVENTORY` and never grants, even if the flag is
+set by mistake.
+
+Existing-character backfill (after a **dev deploy**): idempotent. Adds only
+a missing starter sword, does not duplicate, and is a no-op when both are
+already present. No script and no table edit. When it grants, logs one line
+`granted N dev starter items` (no character ids, account ids, or tokens). A
+no-op does not log.
 
 ## Internal save API key
 
