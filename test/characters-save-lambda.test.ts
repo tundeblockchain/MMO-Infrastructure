@@ -1094,3 +1094,136 @@ describe('dev starter inventory backfill on GET (MMO-114)', () => {
     expect(console.info).not.toHaveBeenCalled();
   });
 });
+
+describe('dev starter inventory merge on PUT (MMO-116)', () => {
+  beforeAll(() => {
+    process.env.TABLE_NAME = TABLE_NAME;
+    process.env.INTERNAL_SAVE_API_SECRET_ARN = TEST_SECRET_ID;
+  });
+
+  beforeEach(() => {
+    ddbMock.reset();
+    secretsMock.reset();
+    resetInternalSaveApiKeyCache();
+    jest.clearAllMocks();
+    mockVerifyFirebaseIdToken.mockReset();
+    mockVerifyGameSessionToken.mockReset();
+    process.env.INTERNAL_SAVE_API_SECRET_ARN = TEST_SECRET_ID;
+    mockInternalSaveSecret();
+    mockVerifyGameSessionToken.mockRejectedValue(new Error('not a game jwt'));
+    mockVerifyFirebaseIdToken.mockRejectedValue(new Error('not a firebase token'));
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    jest.spyOn(console, 'info').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    delete process.env.DEV_STARTER_INVENTORY;
+    delete process.env.STAGE_NAME;
+    jest.restoreAllMocks();
+  });
+
+  async function putOwnedCharacter(body: Record<string, unknown>) {
+    return handler(
+      createMockEvent('PUT', {
+        headers: { 'x-internal-api-key': INTERNAL_KEY },
+        body: { accountId: OWNER_UID, ...body },
+      }),
+      {} as never,
+      {} as never
+    );
+  }
+
+  it('stores both swords when non-prod PUT inventory is empty', async () => {
+    process.env.DEV_STARTER_INVENTORY = 'true';
+    process.env.STAGE_NAME = 'dev';
+    const store = installInMemoryStore([characterItem(OWNER_UID, { inventory: [] })]);
+
+    const response = parseResponse(await putOwnedCharacter({ inventory: [] }));
+    expect(response.statusCode).toBe(200);
+    const inventory = [
+      { itemId: 'vanguard_arming_sword', quantity: 1 },
+      { itemId: 'vanguard_greatsword', quantity: 1 },
+    ];
+    expect((response.body.character as { inventory: unknown }).inventory).toEqual(inventory);
+    expect(store.get(storeKey(`ACCOUNT#${OWNER_UID}`, `CHAR#${CHARACTER_ID}`))?.inventory).toEqual(
+      inventory
+    );
+    expect(ddbMock.commandCalls(PutCommand)).toHaveLength(1);
+    expect(ddbMock.commandCalls(PutCommand)[0]?.args[0].input.Item?.inventory).toEqual(inventory);
+    expect(console.info).toHaveBeenCalledWith('granted 2 dev starter items');
+    expect((console.info as jest.Mock).mock.calls.flat().join(' ')).not.toMatch(
+      /ACCOUNT#|CHAR#|firebase-|Bearer /
+    );
+  });
+
+  it('keeps other items and does not duplicate a sword already in the patch', async () => {
+    process.env.DEV_STARTER_INVENTORY = 'true';
+    process.env.STAGE_NAME = 'dev';
+    const store = installInMemoryStore([
+      characterItem(OWNER_UID, {
+        inventory: [{ itemId: 'vanguard_arming_sword', quantity: 1 }],
+      }),
+    ]);
+    const patchInventory = [
+      { itemId: 'iron_shard', quantity: 4 },
+      { itemId: 'vanguard_arming_sword', quantity: 1 },
+    ];
+
+    const response = parseResponse(await putOwnedCharacter({ inventory: patchInventory }));
+    expect(response.statusCode).toBe(200);
+    const inventory = [
+      { itemId: 'iron_shard', quantity: 4 },
+      { itemId: 'vanguard_arming_sword', quantity: 1 },
+      { itemId: 'vanguard_greatsword', quantity: 1 },
+    ];
+    expect((response.body.character as { inventory: unknown }).inventory).toEqual(inventory);
+    expect(store.get(storeKey(`ACCOUNT#${OWNER_UID}`, `CHAR#${CHARACTER_ID}`))?.inventory).toEqual(
+      inventory
+    );
+    expect(console.info).toHaveBeenCalledWith('granted 1 dev starter items');
+  });
+
+  it('stores an empty inventory in prod even if the flag is set', async () => {
+    process.env.DEV_STARTER_INVENTORY = 'true';
+    process.env.STAGE_NAME = 'prod';
+    const store = installInMemoryStore([characterItem(OWNER_UID, { inventory: [] })]);
+
+    const response = parseResponse(await putOwnedCharacter({ inventory: [] }));
+    expect(response.statusCode).toBe(200);
+    expect((response.body.character as { inventory: unknown }).inventory).toEqual([]);
+    expect(store.get(storeKey(`ACCOUNT#${OWNER_UID}`, `CHAR#${CHARACTER_ID}`))?.inventory).toEqual(
+      []
+    );
+    expect(ddbMock.commandCalls(PutCommand)[0]?.args[0].input.Item?.inventory).toEqual([]);
+    expect(console.info).not.toHaveBeenCalled();
+  });
+
+  it('omits merge when the PUT body has no inventory field', async () => {
+    process.env.DEV_STARTER_INVENTORY = 'true';
+    process.env.STAGE_NAME = 'dev';
+    const existingInventory = [
+      { itemId: 'iron_shard', quantity: 4 },
+      { itemId: 'vanguard_arming_sword', quantity: 1 },
+      { itemId: 'vanguard_greatsword', quantity: 1 },
+    ];
+    const store = installInMemoryStore([
+      characterItem(OWNER_UID, { hp: 80, inventory: existingInventory }),
+    ]);
+
+    const response = parseResponse(await putOwnedCharacter({ hp: 55 }));
+    expect(response.statusCode).toBe(200);
+    const character = response.body.character as {
+      hp: number;
+      inventory: unknown;
+    };
+    expect(character.hp).toBe(55);
+    expect(character.inventory).toEqual(existingInventory);
+    expect(store.get(storeKey(`ACCOUNT#${OWNER_UID}`, `CHAR#${CHARACTER_ID}`))?.inventory).toEqual(
+      existingInventory
+    );
+    expect(ddbMock.commandCalls(PutCommand)[0]?.args[0].input.Item?.inventory).toEqual(
+      existingInventory
+    );
+    expect(console.info).not.toHaveBeenCalled();
+  });
+});
