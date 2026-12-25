@@ -236,6 +236,13 @@ grants any missing starter sword and persists the result:
 - **Logging:** when something is granted, one line `granted N dev starter items`.
   No character ids, account ids, tokens, or other PII. A no-op does not log.
 
+On non-prod, **saves** (`PUT /characters/{id}`) also merge any missing starter
+swords into the incoming inventory before persist (MMO-116). A ZoneServer
+session that loaded the character before the grant cannot write an empty bag
+and wipe them. The merge is idempotent: no duplicate stacks, existing
+quantities are not reduced, and every other item in the patch is kept.
+Production saves are unchanged.
+
 There is no grant script and no manual DynamoDB edit. A deploy to the
 **dev** stage is required before this takes effect.
 

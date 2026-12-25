@@ -45,6 +45,11 @@ import {
   timingSafeEqualString,
   unauthorized,
 } from '../shared/http';
+import {
+  isDevStarterInventoryEnabled,
+  logDevStarterGrant,
+  mergeDevStarterInventory,
+} from '../shared/dev-starter-inventory';
 import { CharacterRecord, normalizeInventory, validateInventory } from '../shared/models';
 
 type JwtAuth = { ok: true; via: 'jwt'; accountId: string };
@@ -306,6 +311,19 @@ export const handler: APIGatewayProxyHandlerV2 = async (event) => {
           return badRequest(inventoryError);
         }
       }
+
+      // Non-prod: merge starter swords into the request inventory so a
+      // ZoneServer session that loaded before the grant cannot wipe them.
+      // Prod (flag off) still persists the raw patch inventory unchanged.
+      let inventory = Array.isArray(patch.inventory)
+        ? patch.inventory
+        : normalizeInventory(existing.inventory);
+      if (isDevStarterInventoryEnabled() && Array.isArray(patch.inventory)) {
+        const merged = mergeDevStarterInventory(patch.inventory);
+        inventory = merged.inventory;
+        logDevStarterGrant(merged.granted);
+      }
+
       const updated = await saveCharacter(
         {
           ...existing,
@@ -314,9 +332,7 @@ export const handler: APIGatewayProxyHandlerV2 = async (event) => {
           accountId: existing.accountId,
           name: existing.name,
           createdAt: existing.createdAt,
-          inventory: Array.isArray(patch.inventory)
-            ? patch.inventory
-            : normalizeInventory(existing.inventory),
+          inventory,
         },
         existing.accountId
       );
